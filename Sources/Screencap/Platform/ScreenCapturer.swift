@@ -33,8 +33,11 @@ actor ScreenCapturer {
     content = nil
   }
 
-  /// The focused display always; the others only when `allDisplays` (timer ticks).
-  func capture(focusedDisplayID: CGDirectDisplayID?, allDisplays: Bool, privateScan: PrivateWindowScanner.Scan) async throws -> [DisplayFrame] {
+  /// The focused display always; the others only when `allDisplays` (at least once per capture interval), and not
+  /// those in `skipping` (dormant displays).
+  func capture(
+    focusedDisplayID: CGDirectDisplayID?, allDisplays: Bool, skipping: Set<CGDirectDisplayID> = [],
+    privateScan: PrivateWindowScanner.Scan) async throws -> [DisplayFrame] {
     if privateScan.hasPrivateWindows { content = nil }
     let content = try await shareableContent()
     let focusedID = focusedDisplayID ?? content.displays.first?.displayID ?? CGMainDisplayID()
@@ -46,7 +49,8 @@ actor ScreenCapturer {
         || PrivateWindows.isPrivate(bundleID: app.bundleIdentifier, title: nil, windowName: window.title)
     }
     var frames: [DisplayFrame] = []
-    for display in content.displays where allDisplays || display.displayID == focusedID {
+    for display in content.displays
+    where display.displayID == focusedID || (allDisplays && !skipping.contains(display.displayID)) {
       let configuration = SCStreamConfiguration()
       configuration.width = display.width
       configuration.height = display.height

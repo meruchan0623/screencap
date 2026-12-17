@@ -183,11 +183,25 @@ public enum MarkerKind: String, Codable, Sendable, CaseIterable {
   /// An excluded app or a private browser window was frontmost, so nothing was captured.
   case excluded
 
-  /// Markers after which the next capture never continues the previous activity.
+  /// Markers after which the next capture never continues the previous activity: the person left (sleep, lock, idle),
+  /// paused capture, or was somewhere the app keeps out (an excluded app, a private window). Screencap's own launch and
+  /// quit, a lost permission and a focused password field say nothing about what the person was doing, so they leave
+  /// the activity to the captures on both sides; a long silence they cause still ends it at the hard gap. As breaks they
+  /// cut one sign-in, or one restart of the app, into several one-capture activities.
   public var breaksActivity: Bool {
     switch self {
-    case .sleep, .screenLocked, .idle, .paused, .secureInput, .permissionLost, .quit, .launched, .excluded: true
-    case .wake, .screenUnlocked, .active, .resumed: false
+    case .sleep, .screenLocked, .idle, .paused, .excluded: true
+    case .secureInput, .permissionLost, .quit, .launched, .wake, .screenUnlocked, .active, .resumed: false
+    }
+  }
+
+  /// Markers of Screencap not capturing for its own reasons (quit, relaunched, lost its permission): what the person
+  /// did meanwhile is unknown, so a gap across one ends the activity sooner than an ordinary gap does
+  /// (`UnderstandingConfig.captureOffGap`).
+  public var stopsCapture: Bool {
+    switch self {
+    case .quit, .launched, .permissionLost: true
+    default: false
     }
   }
 }

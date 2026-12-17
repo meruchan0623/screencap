@@ -31,6 +31,19 @@ public enum CaptureText {
       .map { $0.text.trimmingCharacters(in: .whitespaces) }
   }
 
+  /// Every OCR line, top to bottom and left to right, for a person reading the screen's text: unlike
+  /// `readingOrder` it keeps the menu bar and short lines, since two characters are a whole word in Chinese.
+  public static func screenLines(_ lines: [OCRLine]) -> [String] {
+    lines
+      .sorted { a, b in
+        let ya = (a.y * 100).rounded() / 100
+        let yb = (b.y * 100).rounded() / 100
+        return ya == yb ? a.x < b.x : ya < yb
+      }
+      .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty }
+  }
+
   /// The first `limit` characters of the screen text in reading order.
   public static func excerpt(_ lines: [OCRLine], limit: Int) -> String {
     String(readingOrder(lines).joined(separator: " · ").prefix(limit))

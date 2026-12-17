@@ -114,6 +114,40 @@ func temporaryStore() throws -> (StoreLocation, AppDatabase) {
     let second = try await recorder.record(.init(image: image, displayID: 1, isFocusedDisplay: true, context: other, trigger: .contextSwitch, at: 1020))
     #expect(second.duplicateOf == nil)
   }
+
+  @Test func textOnlyModeSavesNoScreenshotsAndTogglesLive() async throws {
+    let (location, database) = try temporaryStore()
+    let recorder = CaptureRecorder(database: database, location: location, textOnlyMode: true)
+    let firstImage = screen(boxes: [(CGRect(x: 100, y: 100, width: 600, height: 400), 0.2)])
+    let first = try await recorder.record(
+      .init(image: firstImage, displayID: 1, isFocusedDisplay: true, context: context, trigger: .timer, at: 1000))
+    #expect(first.framePath == nil)
+    #expect(first.thumbPath == nil)
+    #expect(first.ocrState == .pending)
+    #expect(!FileManager.default.fileExists(atPath: location.url("Frames").path))
+    #expect(!FileManager.default.fileExists(atPath: location.url("Thumbs").path))
+    #expect(try database.dueBackupJobs(now: Date().timeIntervalSince1970 + 1, limit: 10).isEmpty)
+
+    // Toggling text-only mode off resumes normal HEIC + thumbnail saving on the next capture.
+    await recorder.setTextOnlyMode(false)
+    let secondImage = screen(boxes: [(CGRect(x: 800, y: 300, width: 300, height: 300), 0.1)])
+    let second = try await recorder.record(
+      .init(image: secondImage, displayID: 1, isFocusedDisplay: true, context: context, trigger: .timer, at: 1060))
+    #expect(second.framePath != nil)
+    #expect(second.thumbPath != nil)
+    #expect(FileManager.default.fileExists(atPath: location.url(second.framePath!).path))
+    #expect(FileManager.default.fileExists(atPath: location.url(second.thumbPath!).path))
+    #expect(try database.dueBackupJobs(now: Date().timeIntervalSince1970 + 1, limit: 10).count == 1)
+
+    // Toggling text-only mode back on stops saving screenshots immediately.
+    await recorder.setTextOnlyMode(true)
+    let thirdImage = screen(boxes: [(CGRect(x: 200, y: 400, width: 500, height: 250), 0.3)])
+    let third = try await recorder.record(
+      .init(image: thirdImage, displayID: 1, isFocusedDisplay: true, context: context, trigger: .timer, at: 1120))
+    #expect(third.framePath == nil)
+    #expect(third.thumbPath == nil)
+    #expect(try database.dueBackupJobs(now: Date().timeIntervalSince1970 + 1, limit: 10).count == 1)
+  }
 }
 
 @Suite struct StoreTests {

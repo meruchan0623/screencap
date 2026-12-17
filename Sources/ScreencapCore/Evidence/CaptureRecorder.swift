@@ -13,10 +13,12 @@ public struct CapturedFrame: @unchecked Sendable {
   public let window: ScreenRect?
   /// Gets a boundary question (`DwellScheduler.captured`); anchors always have their text read.
   public let isAnchor: Bool
+  /// The focused window's accessibility text, read as the frame was taken (focused display only).
+  public let ax: AXCapture?
 
   public init(
     image: CGImage, displayID: UInt32, isFocusedDisplay: Bool, context: ForegroundContext, trigger: CaptureTrigger,
-    at: Double, window: ScreenRect? = nil, isAnchor: Bool = true
+    at: Double, window: ScreenRect? = nil, isAnchor: Bool = true, ax: AXCapture? = nil
   ) {
     self.image = image
     self.displayID = displayID
@@ -26,6 +28,7 @@ public struct CapturedFrame: @unchecked Sendable {
     self.at = at
     self.window = window
     self.isAnchor = isAnchor
+    self.ax = ax
   }
 }
 
@@ -56,6 +59,7 @@ public actor CaptureRecorder {
   let location: StoreLocation
   let timeZone: TimeZone
   let reading: EvidenceReading
+  var textOnlyMode: Bool
   var lastKept: [UInt32: KeptFrame] = [:]
   /// The last frame queued for OCR on each display, which an evidence frame must differ from to be read.
   var lastRead: [UInt32: KeptFrame] = [:]
@@ -63,13 +67,19 @@ public actor CaptureRecorder {
   private var readAllowanceAt: Double?
 
   public init(
-    database: AppDatabase, location: StoreLocation, timeZone: TimeZone = .current, reading: EvidenceReading = .init()
+    database: AppDatabase, location: StoreLocation, timeZone: TimeZone = .current,
+    reading: EvidenceReading = .init(), textOnlyMode: Bool = false
   ) {
     self.database = database
     self.location = location
     self.timeZone = timeZone
     self.reading = reading
+    self.textOnlyMode = textOnlyMode
     readAllowance = reading.burst
+  }
+
+  public func setTextOnlyMode(_ enabled: Bool) {
+    textOnlyMode = enabled
   }
 
   @discardableResult
@@ -97,18 +107,30 @@ public actor CaptureRecorder {
     }
 
     let id = UUID().uuidString
-    let framePath = location.frameRelativePath(captureID: id, at: frame.at, timeZone: timeZone)
-    let thumbPath = location.thumbRelativePath(captureID: id, at: frame.at, timeZone: timeZone)
-    try FrameEncoder.writeHEIC(frame.image, to: location.url(framePath))
-    try FrameEncoder.writeThumbnail(frame.image, to: location.url(thumbPath))
+    let shouldReadOCR = reads(frame, fingerprint: fingerprint, contextKey: contextKey)
+    let ocrState: OCRState = shouldReadOCR ? .pending : .skipped
+    var framePath: String?
+    var thumbPath: String?
+    if !textOnlyMode {
+      let candidateFrame = location.frameRelativePath(captureID: id, at: frame.at, timeZone: timeZone)
+      let candidateThumb = location.thumbRelativePath(captureID: id, at: frame.at, timeZone: timeZone)
+      try FrameEncoder.writeHEIC(frame.image, to: location.url(candidateFrame))
+      try FrameEncoder.writeThumbnail(frame.image, to: location.url(candidateThumb))
+      framePath = candidateFrame
+      thumbPath = candidateThumb
+    }
     let capture = Capture(
       id: id, at: frame.at, trigger: frame.trigger, displayID: frame.displayID,
       isFocusedDisplay: frame.isFocusedDisplay, context: context, framePath: framePath, thumbPath: thumbPath,
       pixelWidth: frame.image.width, pixelHeight: frame.image.height, dHash: Int64(bitPattern: fingerprint.dHash),
-      duplicateOf: nil, ocrState: reads(frame, fingerprint: fingerprint, contextKey: contextKey) ? .pending : .skipped,
+      duplicateOf: nil, ocrState: ocrState,
       window: frame.window, isAnchor: frame.isAnchor)
-    try database.insert(capture)
-    try database.enqueueBackup(.frame, objectKey: BackupKeys.frame(capture: capture), localPath: framePath)
+    // A duplicate shows the same screen, and its text is the original's; a new screen keeps its window's text even
+    // when OCR skips it, which costs nothing more to search.
+    try database.insert(capture, ax: frame.ax.flatMap { $0.isUseful ? $0 : nil })
+    if !textOnlyMode, let framePath {
+      try database.enqueueBackup(.frame, objectKey: BackupKeys.frame(capture: capture), localPath: framePath)
+    }
     let kept = KeptFrame(captureID: id, fingerprint: fingerprint, contextKey: contextKey)
     lastKept[frame.displayID] = kept
     if capture.ocrState == .pending { lastRead[frame.displayID] = kept }
@@ -117,7 +139,10 @@ public actor CaptureRecorder {
 
   /// Whether a kept frame gets its text read (see `EvidenceReading`).
   func reads(_ frame: CapturedFrame, fingerprint: FrameFingerprint, contextKey: String) -> Bool {
-    if frame.isAnchor { return true }
+    // Another display has no window text of its own (AX reads only the focused window), and in text-only mode a
+    // frame that is not read keeps nothing at all. Its frames come at most once per capture interval, and only when
+    // the screen changed, so they are always read.
+    if frame.isAnchor || !frame.isFocusedDisplay { return true }
     if let previous = lastRead[frame.displayID], previous.contextKey == contextKey,
       fingerprint.changedShare(from: previous.fingerprint) < reading.changedShare
     {

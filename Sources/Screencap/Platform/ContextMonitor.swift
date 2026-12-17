@@ -22,6 +22,8 @@ final class ContextMonitor {
   private var lastTitleEvent = Date.distantPast
   private var pendingTitleRead: Timer?
   private var webArea: (window: AXUIElement, title: String?, area: AXUIElement)?
+  /// `webArea` for the window on top of each display that is not the focused one.
+  private var displayWebAreas: [CGDirectDisplayID: (window: AXUIElement, title: String?, area: AXUIElement)] = [:]
   private var tokens: [NSObjectProtocol] = []
   static let titleThrottle: TimeInterval = 2
 
@@ -61,9 +63,12 @@ final class ContextMonitor {
     frontmostAppChanged()
   }
 
-  /// Reads the context now. Cheap: tens of microseconds once the page element is cached.
+  /// Reads the context now. Cheap: tens of microseconds once the page element is cached. While system interface
+  /// is in front (Control Center, Notification Center, Stage Manager, the Dock, an auth prompt) the context stays
+  /// the app it covers.
   func readContext() -> ForegroundContext {
     guard let app = NSWorkspace.shared.frontmostApplication else { return ForegroundContext() }
+    if Self.isSystemUI(app) { return current.bundleID == nil ? ForegroundContext(bundleID: app.bundleIdentifier, appName: app.localizedName) : current }
     let pid = app.processIdentifier
     let bundleID = app.bundleIdentifier
     var context = ForegroundContext(bundleID: bundleID, appName: app.localizedName ?? bundleID)
@@ -84,8 +89,101 @@ final class ContextMonitor {
     return context
   }
 
+  /// What a display other than the focused one shows: the app, title and page of its frontmost normal window (the
+  /// one whose centre is on it). Apps left out of capture and private windows are passed over, since they are cut
+  /// out of that display's frame. Empty when only the desktop shows.
+  func context(
+    onDisplay displayID: CGDirectDisplayID, excludedBundleIDs: Set<String>, privateScan: PrivateWindowScanner.Scan
+  ) -> ForegroundContext {
+    guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+      as? [[String: Any]]
+    else { return ForegroundContext() }
+    let displayBounds = CGDisplayBounds(displayID)
+    let ownPID = ProcessInfo.processInfo.processIdentifier
+    let excluded = Set(excludedBundleIDs.map { $0.lowercased() })
+    for info in windows {
+      guard let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value, pid != ownPID,
+        (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+        ((info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) >= 0.1,
+        let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+        let bounds = CGRect(dictionaryRepresentation: boundsDict), bounds.width >= 50, bounds.height >= 50,
+        displayBounds.contains(CGPoint(x: bounds.midX, y: bounds.midY)),
+        let app = NSRunningApplication(processIdentifier: pid), !Self.isSystemUI(app)
+      else { continue }
+      let bundleID = app.bundleIdentifier
+      let windowName = info[kCGWindowName as String] as? String
+      if excluded.contains(bundleID?.lowercased() ?? "") || privateScan.contains(pid: pid, frame: bounds)
+        || PrivateWindows.isPrivate(bundleID: bundleID, title: nil, windowName: windowName)
+      {
+        continue
+      }
+      var context = ForegroundContext(bundleID: bundleID, appName: app.localizedName ?? bundleID, windowTitle: windowName)
+      if AXIsProcessTrusted(), let window = Self.axWindow(pid: pid, matching: bounds) {
+        if let title = Self.string(window, kAXTitleAttribute), !title.isEmpty { context.windowTitle = title }
+        if PrivateWindows.isPrivate(bundleID: bundleID, title: context.windowTitle, windowName: windowName) { continue }
+        if let bundleID, Self.browsers.contains(bundleID),
+          let url = pageURL(display: displayID, window: window, title: context.windowTitle)
+        {
+          context.urlHost = url.host()
+          context.urlPath = url.path().isEmpty ? nil : url.path()
+        }
+      } else {
+        displayWebAreas[displayID] = nil
+      }
+      return context
+    }
+    displayWebAreas[displayID] = nil
+    return ForegroundContext()
+  }
+
+  /// The app's Accessibility window at `bounds` (global, top-left origin), which the window list cannot name.
+  static func axWindow(pid: pid_t, matching bounds: CGRect) -> AXUIElement? {
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.25)
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
+      let windows = value as? [AXUIElement]
+    else { return nil }
+    return windows.first { window in
+      var position = CGPoint.zero
+      var size = CGSize.zero
+      var positionValue: CFTypeRef?
+      var sizeValue: CFTypeRef?
+      guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &positionValue) == .success,
+        AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &sizeValue) == .success,
+        let positionValue, let sizeValue,
+        CFGetTypeID(positionValue) == AXValueGetTypeID(), CFGetTypeID(sizeValue) == AXValueGetTypeID(),
+        AXValueGetValue(positionValue as! AXValue, .cgPoint, &position),
+        AXValueGetValue(sizeValue as! AXValue, .cgSize, &size)
+      else { return false }
+      return abs(position.x - bounds.minX) <= 2 && abs(position.y - bounds.minY) <= 2
+        && abs(size.width - bounds.width) <= 2 && abs(size.height - bounds.height) <= 2
+    }
+  }
+
+  /// `pageURL` for a window that is not focused: its own web area, cached per display while its title holds.
+  private func pageURL(display: CGDirectDisplayID, window: AXUIElement, title: String?) -> URL? {
+    if let cached = displayWebAreas[display], CFEqual(cached.window, window), cached.title == title,
+      let url = Self.url(cached.area)
+    {
+      return url
+    }
+    var budget = 3000
+    guard let area = Self.findWebArea(window, depth: 0, budget: &budget) else {
+      displayWebAreas[display] = nil
+      return nil
+    }
+    displayWebAreas[display] = (window, title, area)
+    return Self.url(area)
+  }
+
+  /// Interface the system draws over the app in front, which is never the context (`CaptureGate.systemUIBundleIDs`).
+  static func isSystemUI(_ app: NSRunningApplication) -> Bool {
+    CaptureGate.systemUIBundleIDs.contains(app.bundleIdentifier ?? "")
+  }
+
   private func frontmostAppChanged() {
-    guard let app = NSWorkspace.shared.frontmostApplication else { return }
+    guard let app = NSWorkspace.shared.frontmostApplication, !Self.isSystemUI(app) else { return }
     attachObserver(to: app)
     publish()
   }

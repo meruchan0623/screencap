@@ -44,7 +44,7 @@ public struct DwellScheduler: Sendable {
     }
   }
 
-  public let rules: Rules
+  public var rules: Rules
   /// The last capture or blocked attempt.
   public private(set) var lastServedAt: Double?
   private var lastViewChangeAt: Double?
