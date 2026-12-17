@@ -5,10 +5,11 @@ import ScreencapCore
 //
 //   Screencap [--store DIR] [--view-only [--section canvas]]  the app; view-only shows a store without capturing into it
 //   Screencap headless --minutes N [--store DIR]  capture and understand without UI, then print a report
-//   Screencap replay --data DIR --store DIR [--export DIR]  run understanding over imported captures
+//   Screencap replay --data DIR --store DIR [--export DIR] [--cache DIR]  run understanding over imported captures
 //   Screencap backup-once [--store DIR]          drain the backup outbox once
 //   Screencap restore --to DIR [--store DIR]     restore a backup into an empty store
-//   Screencap understand --store DIR [--from-scratch] [--boundary-threshold P] [--decider MODEL]   run understanding over a store's captures (a copy, from scratch)
+//   Screencap understand --store DIR [--from-scratch] [--local] [--boundary-threshold P] [--cache DIR]   run understanding over a store's captures (a copy, from scratch);
+//                                                 --cache keeps model replies in DIR, which must lie outside the store
 //   Screencap delete-activity --id N [--store DIR]   the inspector's Delete
 //   Screencap not-this-thread --id N [--store DIR]   the inspector's "Not this thread", printing both threads' cards
 //   Screencap demo-store --store DIR --pages DIR  a made-up yesterday on captured public pages, for the README's screenshots
@@ -23,6 +24,10 @@ import ScreencapCore
 //   Screencap probe-resume [--out FILE]           what each browser and Claude answer, for diagnosing a resume
 //   Screencap probe-windows --out FILE            what the private-window scanner sees in each browser window, without titles
 //   Screencap mcp [install|uninstall CLIENT|status]  the MCP server agents read the history through, and connecting them
+//   Screencap digest --from YYYY-MM-DD --to YYYY-MM-DD [--tier lean|standard|detailed] [--dry-run] [--cache DIR]
+//                                                 hourly and daily summaries; --dry-run prints each tier's estimate, no key
+//   Screencap digest forget --from YYYY-MM-DD --to YYYY-MM-DD   deletes those days' summaries
+//   Screencap digest test-connection              probes the configured model service step by step
 
 // Writing to an OCR helper that has exited must fail with EPIPE, not end the app.
 signal(SIGPIPE, SIG_IGN)
@@ -41,13 +46,19 @@ func storeLocation() -> StoreLocation {
   option("--store").map { StoreLocation(root: URL(fileURLWithPath: $0, isDirectory: true)) } ?? .standard
 }
 
-/// The inspector's corrections, with the stored OpenRouter key for the ones that ask a model.
+/// The engine's models on the command line: the configured model service, which `SCREENCAP_ANALYSIS_*` may replace
+/// for the run, and the on-device models without one.
+func commandLineModels() -> (decider: any DecisionModel, writer: any TextModel) {
+  UnderstandingDriver.models(settings: SettingsStore(), environment: ProcessInfo.processInfo.environment)
+}
+
+/// The inspector's corrections: the configured model service writes the new cards, the on-device models without one.
 func makeCorrections(at location: StoreLocation) throws -> (AppDatabase, Corrections) {
   let database = try location.openDatabase()
-  let client = OpenRouter(key: { OpenRouter.storedKey() })
+  let models = commandLineModels()
   let engine = UnderstandingEngine(
-    database: database, location: location, decider: OpenRouterDecider(client: client),
-    writer: OpenRouterWriter(client: client), config: UnderstandingConfig())
+    database: database, location: location, decider: models.decider,
+    writer: models.writer, config: CommandLineCache.config())
   return (database, Corrections(database: database, location: location, engine: engine))
 }
 
@@ -62,7 +73,7 @@ case "replay":
   let location = storeLocation()
   Task {
     do {
-      try await ReplayCommand.run(data: data, location: location, export: export)
+      try await ReplayCommand.run(data: data, location: location, export: export, cache: option("--cache"))
       exit(0)
     } catch {
       print("replay failed: \(error)")
@@ -87,7 +98,7 @@ case "understand":
     do {
       try await UnderstandCommand.run(
         location: storeLocation(), fromScratch: arguments.contains("--from-scratch"),
-        boundaryThreshold: option("--boundary-threshold").flatMap(Double.init), decider: option("--decider"))
+        boundaryThreshold: option("--boundary-threshold").flatMap(Double.init), cache: option("--cache"))
       exit(0)
     } catch {
       print("understand failed: \(error)")
@@ -101,10 +112,10 @@ case "day-story":
     do {
       let location = storeLocation()
       let database = try location.openDatabase()
-      let client = OpenRouter(key: { OpenRouter.storedKey() })
+      let models = commandLineModels()
       let engine = UnderstandingEngine(
-        database: database, location: location, decider: OpenRouterDecider(client: client), writer: OpenRouterWriter(client: client),
-        config: UnderstandingConfig())
+        database: database, location: location, decider: models.decider, writer: models.writer,
+        config: CommandLineCache.config())
       let parts = (option("--day") ?? "").split(separator: "-").compactMap { Int($0) }
       guard parts.count == 3, let day = Calendar.current.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])) else {
         throw CocoaError(.formatting)
@@ -264,11 +275,22 @@ case "probe-canvas":
     }
     NSApplication.shared.run()
   }
+case "digest":
+  let location = storeLocation()
+  Task {
+    do {
+      exit(try await DigestCommand.run(arguments, location: location))
+    } catch {
+      print("digest failed: \(error)")
+      exit(1)
+    }
+  }
+  RunLoop.main.run()
 case "mcp", "--mcp":
   // `--mcp` is how Screencap v1 registered itself with agent apps; once this app takes v1's place, those entries
   // start the server here instead of a second menu-bar app.
   let defaults = option("--defaults").flatMap { UserDefaults(suiteName: $0) } ?? .standard
-  MCPCommand.run(arguments, location: storeLocation(), settings: SettingsStore(defaults: defaults))
+  MCPCommand.run(arguments, location: storeLocation(), settings: SettingsStore(defaults: defaults), defaults: defaults)
 case "probe-windows":
   Task { @MainActor in
     do {

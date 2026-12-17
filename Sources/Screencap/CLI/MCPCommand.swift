@@ -14,11 +14,11 @@ enum MCPCommand {
     AgentInstaller(executable: Bundle.main.executablePath ?? CommandLine.arguments[0])
   }
 
-  static func run(_ arguments: [String], location: StoreLocation, settings: SettingsStore) -> Never {
+  static func run(_ arguments: [String], location: StoreLocation, settings: SettingsStore, defaults: UserDefaults = .standard) -> Never {
     let subcommand = arguments.dropFirst().first.flatMap { $0.hasPrefix("--") ? nil : $0 }
     switch subcommand {
     case nil:
-      serve(location: location, settings: settings)
+      serve(location: location, settings: settings, defaults: defaults)
     case "install", "uninstall":
       guard arguments.count > 2, let client = AgentClient(rawValue: arguments[2]) else {
         fail("Name a client: \(AgentClient.allCases.map(\.rawValue).joined(separator: ", ")).")
@@ -55,8 +55,10 @@ enum MCPCommand {
 
   /// One JSON-RPC message per line in, one response per line out; logs never go to stdout, which carries only
   /// protocol messages. Ends when the client closes stdin.
-  static func serve(location: StoreLocation, settings: SettingsStore) -> Never {
-    let server = MCPServer(location: location, access: { settings.current.agents }, version: version)
+  static func serve(location: StoreLocation, settings: SettingsStore, defaults: UserDefaults = .standard) -> Never {
+    let server = MCPServer(
+      location: location, access: { settings.current.agents }, settings: { settings.current },
+      pauses: CapturePauseStore(defaults: defaults), version: version)
     while let line = readLine(strippingNewline: true) {
       guard !line.trimmingCharacters(in: .whitespaces).isEmpty, let response = server.handle(line) else { continue }
       FileHandle.standardOutput.write(Data((response + "\n").utf8))

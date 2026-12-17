@@ -225,9 +225,9 @@ enum ResumeCommands {
       let sorted = try database.latestActivityPerThread()
       let rows = model.shown
       for (index, row) in rows.enumerated() {
-        let before = sorted[row.id].map { agoText($0.at, now: now) } ?? "never"
+        let before = sorted[row.id].map { agoText($0.at, now: now, language: .english) } ?? "never"
         let mark = row.id == model.current ? "  (in front now, so last)" : ""
-        print("\(index + 1). \(row.name) · \(agoText(row.lastSeenAt, now: now)) · sorted alone: \(before)\(mark)")
+        print("\(index + 1). \(row.name) · \(agoText(row.lastSeenAt, now: now, language: .english)) · sorted alone: \(before)\(mark)")
       }
       return
     }

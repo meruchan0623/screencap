@@ -90,11 +90,13 @@ final class Updates: NSObject {
   }
 
   /// The title of the menu item and the panel line for the current state, or nil while there is nothing new.
-  var actionTitle: String? {
+  var actionTitle: String? { actionTitle(language: L10n.language) }
+
+  func actionTitle(language: AppLanguage) -> String? {
     switch state {
     case .current: nil
-    case .available(let version): "Update to \(version)…"
-    case .ready(let version): "Restart to Update to \(version)"
+    case .available(let version): L10n.format("Update to %@…", version, language: language)
+    case .ready(let version): L10n.format("Restart to Update to %@", version, language: language)
     }
   }
 

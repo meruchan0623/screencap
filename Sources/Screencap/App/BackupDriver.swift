@@ -49,7 +49,7 @@ final class BackupDriver {
           lastError = nil
           lastBackup = Date()
         } else {
-          lastError = "\(report.failed) uploads failed; they are retried later"
+          lastError = L10n.format("%ld uploads failed; they are retried later", report.failed)
         }
       } catch {
         lastError = String(describing: error)
@@ -70,7 +70,7 @@ final class BackupDriver {
         ? "Connected. The bucket holds a backup, so this Mac needs its recovery key."
         : "Connected. The bucket is empty and ready."
     } catch {
-      return "Could not reach the bucket: \(error)"
+      return L10n.format("Could not reach the bucket: %@", String(describing: error))
     }
   }
 }

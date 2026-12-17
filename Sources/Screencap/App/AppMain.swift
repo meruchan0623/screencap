@@ -32,6 +32,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var model: AppModel!
   private var capture: CaptureEngine!
   private var understanding: UnderstandingDriver!
+  /// The hourly and daily summaries; nil in a view-only window, which asks no model.
+  private var digests: DigestDriver?
   private var panel: PanelController!
   private var resumePalette: ResumePaletteController!
   private var resumeUpkeep: ResumeUpkeep!
@@ -40,6 +42,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var onboardingWindow: NSWindow?
   private var refreshTimer: Timer?
   private var backup: BackupDriver?
+  private var retention: CaptureRetention?
+  private var settingsTask: Task<Void, Never>?
   private var metricsTimer: Timer?
   private var updates: Updates?
   /// Relaunched by an update: the activation that comes with the relaunch shows no window.
@@ -67,6 +71,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       model.captureEngine = capture
       model.understanding = understanding
       model.corrections = Corrections(database: database, location: location, engine: understanding.engine)
+      if !viewOnly {
+        let digests = DigestDriver.make(database: database, settings: settings, location: location)
+        digests.onChange = { [weak self] in self?.refreshIfVisible() }
+        self.digests = digests
+        model.digests = digests
+      }
       capture.onEvidence = { [weak self] in
         self?.understanding.poke()
         self?.refreshIfVisible()
@@ -74,6 +84,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       understanding.onChange = { [weak self] in
         self?.refreshIfVisible()
         self?.refreshPlaces()
+        // New activities, captions or threads: hours that were waiting on them may be ready to write.
+        self?.digests?.poke()
       }
       // A store being looked at leaves the shortcuts to the app that is capturing.
       panel = PanelController(model: model, hasHotKey: !viewOnly)
@@ -86,6 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       if !viewOnly { applyResume() }
       panel.openMain = { [weak self] in self?.showMain() }
       panel.openSettings = { [weak self] in self?.showSettings() }
+      panel.settingsChanged = { [weak self] in self?.applySettingsAndNotify() }
       if !viewOnly {
         if let relaunchedAt = UserDefaults.standard.object(forKey: Updates.relaunchKey) as? Double {
           UserDefaults.standard.removeObject(forKey: Updates.relaunchKey)
@@ -101,8 +114,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         capture.start()
         understanding.start()
+        digests?.start()
         backup = BackupDriver(database: database, location: location, settings: settings)
         model.backup = backup
+        let retention = CaptureRetention(
+          database: database, location: location, settings: settings, digester: digests?.digester)
+        self.retention = retention
+        Task.detached(priority: .utility) { await retention.start() }
         metricsTimer = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in
           MainActor.assumeIsolated {
             guard let self else { return }
@@ -146,7 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     } catch {
       Log.ui.error("launch failed: \(String(describing: error), privacy: .public)")
       let alert = NSAlert()
-      alert.messageText = "Screencap could not open its data"
+      alert.messageText = L10n.text("Screencap could not open its data")
       alert.informativeText = error.localizedDescription
       alert.runModal()
       NSApp.terminate(nil)
@@ -260,21 +278,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
   }
 
+  private func applySettingsAndNotify(then after: (@MainActor () -> Void)? = nil) {
+    let previous = settingsTask
+    settingsTask = Task { @MainActor [weak self] in
+      await previous?.value
+      guard let self else { return }
+      let current = self.model.settings.current
+      await self.capture.applySettings()
+      await self.understanding.engine.setTextOnly(current.textOnlyMode)
+      await self.understanding.engine.setCadence(current.captureInterval)
+      self.understanding.poke()
+      self.digests?.poke()
+      after?()
+    }
+  }
+
   @objc func showSettings() {
     if settingsWindow == nil {
       let view = SettingsView(model: model) { [weak self] in
         guard let self else { return }
-        self.capture.applySettings()
         self.applyAppearance()
         self.applyResume()
-        Task { await self.understanding.engine.setTextOnly(self.model.settings.current.textOnlyMode) }
-        self.understanding.poke()
+        self.settingsWindow?.title = L10n.text("Screencap Settings", language: self.model.settings.current.language)
+        self.buildMenu()
+        self.applySettingsAndNotify()
       }
       // The form scrolls, so it has no height of its own to report: the window gets its size here and keeps it.
       let controller = NSHostingController(rootView: view)
       controller.sizingOptions = []
       let window = NSWindow(contentViewController: controller)
-      window.title = "Screencap Settings"
+      window.title = L10n.text("Screencap Settings", language: model.settings.current.language)
       window.styleMask = [.titled, .closable, .resizable]
       window.setContentSize(NSSize(width: 520, height: 720))
       window.contentMinSize = NSSize(width: 520, height: 420)
@@ -314,10 +347,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       let view = OnboardingView(
         step: step,
         onlyStep: only,
-        saveKey: { [weak self] key in
-          _ = Keychain.write(Data(key.utf8), for: .openRouterKey)
-          self?.understanding.poke()
-        },
         finish: { [weak self] in
           guard let self else { return }
           let now = ISO8601DateFormatter().string(from: Date())
@@ -325,9 +354,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           self.onboardingWindow?.close()
           guard only == nil else { return }
           try? self.model.database.setMeta("onboarded", now)
-          // The first screenshot right away (Screencap's own windows are left out of it), so today opens on it.
-          self.capture.capture(.manual)
-          self.showMain()
+          self.applySettingsAndNotify {
+            // The first screenshot right away (Screencap's own windows are left out of it), so today opens on it.
+            self.capture.capture(.manual)
+            self.showMain()
+          }
         })
       let window = NSWindow(contentViewController: NSHostingController(rootView: view))
       window.styleMask = [.titled, .closable, .fullSizeContentView]
@@ -361,35 +392,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let main = NSMenu()
     let appItem = NSMenuItem()
     let appMenu = NSMenu()
-    appMenu.addItem(withTitle: "About Screencap", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+    appMenu.addItem(withTitle: L10n.text("About Screencap"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
     if updates != nil {
-      appMenu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "").target = self
+      appMenu.addItem(withTitle: L10n.text("Check for Updates…"), action: #selector(checkForUpdates), keyEquivalent: "").target = self
     }
     appMenu.addItem(.separator())
-    appMenu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
+    appMenu.addItem(withTitle: L10n.text("Settings…"), action: #selector(showSettings), keyEquivalent: ",").target = self
     appMenu.addItem(.separator())
-    appMenu.addItem(withTitle: "Hide Screencap", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-    appMenu.addItem(withTitle: "Quit Screencap", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    appMenu.addItem(withTitle: L10n.text("Hide Screencap"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+    appMenu.addItem(withTitle: L10n.text("Quit Screencap"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     appItem.submenu = appMenu
     main.addItem(appItem)
 
     let editItem = NSMenuItem()
-    let edit = NSMenu(title: "Edit")
-    edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+    let edit = NSMenu(title: L10n.text("Edit"))
+    edit.addItem(withTitle: L10n.text("Undo"), action: Selector(("undo:")), keyEquivalent: "z")
     edit.addItem(.separator())
-    edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-    edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-    edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-    edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+    edit.addItem(withTitle: L10n.text("Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+    edit.addItem(withTitle: L10n.text("Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    edit.addItem(withTitle: L10n.text("Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    edit.addItem(withTitle: L10n.text("Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
     edit.addItem(.separator())
-    edit.addItem(withTitle: "Find", action: #selector(focusSearch), keyEquivalent: "f").target = self
+    edit.addItem(withTitle: L10n.text("Find"), action: #selector(focusSearch), keyEquivalent: "f").target = self
     editItem.submenu = edit
     main.addItem(editItem)
 
     let windowItem = NSMenuItem()
-    let window = NSMenu(title: "Window")
-    window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-    window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+    let window = NSMenu(title: L10n.text("Window"))
+    window.addItem(withTitle: L10n.text("Close"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+    window.addItem(withTitle: L10n.text("Minimize"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
     windowItem.submenu = window
     main.addItem(windowItem)
     NSApp.mainMenu = main
