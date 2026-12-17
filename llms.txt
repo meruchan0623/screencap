@@ -1,6 +1,6 @@
 # Screencap
 
-> Screencap is a Swift app for Apple Silicon Macs running macOS 26 or later. It captures screenshots and recognises text on the Mac. With an OpenRouter key it groups related work into threads. A local, read-only MCP server lets assistants look up past activity with permission.
+> Screencap is a Swift app for Apple Silicon Macs running macOS 26 or later. It captures screenshots and recognises text on the Mac. It groups related work into threads on the Mac by rules; a model you configure (OpenAI, Anthropic, Google Gemini or a local server) can write captions, thread names and hourly summaries. A local, read-only MCP server lets assistants look up past activity with permission.
 
 ## Using Screencap
 
