@@ -11,6 +11,8 @@ public struct AgentTools: Sendable {
   public let location: StoreLocation
   public let time: AgentTime
   let now: @Sendable () -> Double
+  /// Settings, the shared pause and the caller, for `status`, `pause` and `resume`; the MCP server sets it per call.
+  public var host = AgentHost()
 
   public init(
     database: AppDatabase, location: StoreLocation, time: AgentTime = AgentTime(),
@@ -50,8 +52,14 @@ public struct AgentTools: Sendable {
     case "threads": return try threads(args)
     case "thread": return try thread(args)
     case "activity": return try activity(args)
+    case "periods": return try periods(args)
     case "now": return try current()
-    default: return try screenshot(args)
+    case "status": return try status()
+    case "pause": return try pause(args)
+    case "resume": return try resume()
+    case "screenshot": return try screenshot(args)
+    // A tool listed in `definitions` but not handled here is a bug; it must never fall through to another tool.
+    default: throw Problem("The tool \(name) is not available in this version of Screencap.")
     }
   }
 
@@ -68,7 +76,7 @@ public struct AgentTools: Sendable {
 
   func search(_ args: Arguments) throws -> Output {
     let query = try args.requiredString("query")
-    guard let pattern = FTS5Pattern(matchingAllPrefixesIn: query) else {
+    guard let pattern = SearchText.pattern(query) else {
       throw Problem("The query has no words to search for. Use words that were on screen.")
     }
     let range = try args.range(now: now(), defaultFrom: nil)
@@ -77,9 +85,9 @@ public struct AgentTools: Sendable {
     let (limit, offset) = try args.page(default: 10, max: 25)
 
     var sql = """
-      SELECT c.*, bm25(captureSearch, 0, 4.0, 2.0, 1.0) AS rank, snippet(captureSearch, 3, '«', '»', '…', 20) AS snip
+      SELECT c.*, bm25(captureSearch, 0, 4.0, 2.0, 1.0) AS rank, snippet(captureSearch, 3, '«', '»', '…', 32) AS snip
       FROM captureSearch JOIN capture c ON c.id = captureSearch.captureID
-      WHERE captureSearch MATCH ? AND c.isFocusedDisplay = 1 AND c.at >= ? AND c.at < ?
+      WHERE captureSearch MATCH ? AND c.at >= ? AND c.at < ?
       """
     var arguments: [any DatabaseValueConvertible] = [pattern, range.from, range.to]
     if let app, !app.isEmpty {
@@ -89,7 +97,7 @@ public struct AgentTools: Sendable {
     sql += " ORDER BY rank LIMIT \(Self.searchScreens)"
     let hits = try database.reader.read { db in
       try Row.fetchAll(db, sql: sql, arguments: StatementArguments(arguments)).map { row in
-        let snip: String = row["snip"]
+        let snip = SearchText.displayed(row["snip"])
         return Hit(capture: Capture(row: row), rank: row["rank"], text: snip.contains("«") ? snip : nil)
       }
     }
@@ -199,8 +207,11 @@ public struct AgentTools: Sendable {
     let threads = try allThreads()
     let timeline = DayTimeline(activities: activities, dayStart: start, dayEnd: end)
     let liveNames = threads.values.filter { $0.mergedInto == nil }.reduce(into: [Int64: String]()) { $0[$1.id ?? 0] = $1.name }
-    let headline = try UnderstandingEngine.storedDayStory(
+    let story = try UnderstandingEngine.storedDayStory(
       database, timeline: timeline, threadNames: liveNames, clock: TimeFormatter(timeZone: time.timeZone))?.headline
+    // The day digest, when there is one, speaks for the day before the older one-line story.
+    let period = try dayPeriodFields(start: start, end: end)
+    let headline = period.headline ?? story
     let captures = try database.focusedCaptures(from: start).filter { $0.at < end }
     let (previous, next) = try database.reader.read { db in
       (
@@ -237,6 +248,7 @@ public struct AgentTools: Sendable {
       ("weekday", .string(time.weekday(start))),
       ("headline", headline.flatMap { $0.isEmpty ? nil : .string($0) }),
     ]
+    fields += period.fields
     if let first = activities.map(\.startAt).min(), let last = activities.map(\.endAt).max() {
       fields += [
         ("active_minutes", .number(activities.map(clipped).reduce(0, +).rounded())),
@@ -452,9 +464,11 @@ public struct AgentTools: Sendable {
 
     var lines: [String] = []
     var seenLines = Set<String>()
-    let read = captures.filter { !$0.isDuplicate && $0.ocrState == .done && $0.context.bundleID != Moments.ownBundleID }
+    // OCR's text, and the app's own text (`AXText`), which captures whose OCR was skipped have too.
+    let read = captures.filter { !$0.isDuplicate && $0.context.bundleID != Moments.ownBundleID }
     for capture in read {
-      for line in CaptureText.readingOrder(try database.ocrLines(captureID: capture.id)) {
+      let screen = try database.screenText(captureID: capture.id)
+      for line in CaptureText.mergedReadingOrder(ocr: screen.ocr, ax: screen.ax) {
         let key = line.lowercased()
         if seenLines.insert(key).inserted { lines.append(line) }
       }
@@ -496,21 +510,23 @@ public struct AgentTools: Sendable {
 
     var screen: JSONValue?
     if let latest {
-      let lines = try database.ocrLines(captureID: latest.id)
+      let text = try database.screenText(captureID: latest.id)
+      let excerpt = CaptureText.excerpt(ocr: text.ocr, ax: text.ax, limit: 1000)
       screen = .fields([
         ("at", .string(time.moment(latest.at))),
         ("app", latest.context.appName.map(JSONValue.string)),
         ("window", Self.window(latest)),
         ("url", Self.url(latest)),
-        ("text", lines.isEmpty ? nil : .string(CaptureText.excerpt(lines, limit: 1000))),
+        ("text", excerpt.isEmpty ? nil : .string(excerpt)),
       ])
     }
     let fields: [(String, JSONValue?)] = [
       ("now", .string(time.minute(t))),
       ("time_zone", .string(time.zoneName(at: t))),
-      ("capture", .string(Self.captureState(latest: latest, marker: marker, now: t))),
+      ("capture", .string(host.pauses?.current(at: t).map { "paused until \(time.minute($0.until))" } ?? Self.captureState(latest: latest, marker: marker, now: t))),
       ("history_since", first.map { .string(time.minute($0)) }),
       ("screen", screen),
+      ("current_period", try currentPeriod()),
       (
         "activity",
         open.map { a in
@@ -581,6 +597,15 @@ public struct AgentTools: Sendable {
     var frame = capture
     if frame.framePath == nil, let original = frame.duplicateOf, let source = try database.capture(id: original) { frame = source }
     guard let path = frame.framePath, FileManager.default.fileExists(atPath: location.url(path).path) else {
+      // Text-only mode keeps no image once its text is read: hand the agent that text instead of a dead end.
+      if frame.framePath == nil {
+        let screen = try database.screenText(captureID: capture.id)
+        let excerpt = CaptureText.excerpt(ocr: screen.ocr, ax: screen.ax, limit: 2000)
+        let app = capture.context.appName.map { " (\($0))" } ?? ""
+        let text = excerpt.isEmpty ? "" : " The text read from the screen then: \(excerpt)"
+        throw Problem(
+          "Screencap kept no image of the screen at \(time.moment(capture.at))\(app): text-only mode saves only the text read from the screen.\(text)")
+      }
       throw Problem("The screenshot at \(time.moment(capture.at)) is no longer on this Mac.")
     }
     let crop = cropToWindow ? frame.window.flatMap { $0.isWorthCropping ? $0 : nil } : nil

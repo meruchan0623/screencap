@@ -353,6 +353,26 @@ struct AgentFixture {
     #expect(f.problem("screenshot", ["at": "noon"])?.hasPrefix("Could not read “noon”") == true)
   }
 
+  /// Every listed tool is handled by its own case: none falls through to `screenshot`, so none but it returns an image.
+  @Test func onlyScreenshotReturnsAnImage() throws {
+    let f = try AgentFixture()
+    let arguments: [String: JSONValue] = [
+      "search": ["query": "torii"], "thread": ["id": .number(Double(f.ids["kyoto"]!))],
+      "activity": ["id": .number(Double(f.ids["a1"]!))], "screenshot": ["at": "2026-10-14 10:05"],
+    ]
+    for definition in AgentTools.definitions {
+      do {
+        let output = try f.tools.call(definition.name, arguments: arguments[definition.name] ?? [:])
+        #expect((output.image != nil) == (definition.name == "screenshot"), "\(definition.name)")
+      } catch let problem as AgentTools.Problem {
+        // pause and resume need the shared pause, which this fixture has none of.
+        #expect(["pause", "resume"].contains(definition.name), "\(definition.name): \(problem.message)")
+        #expect(!problem.message.contains("not available"))
+      }
+    }
+    #expect(f.problem("nope", [:]) == "There is no tool named nope.")
+  }
+
   @Test func readOnlyStoreRefusesWrites() throws {
     let f = try AgentFixture()
     #expect(throws: (any Error).self) {

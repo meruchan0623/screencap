@@ -58,7 +58,8 @@ public struct AgentPrompt: Sendable {
       arguments: [],
       text: { _ in
         """
-        Write my standup from my Screencap history. Call `day` for today and for yesterday; if yesterday has no \
+        Write my standup from my Screencap history. Call `status` first: if the history stops before now, say from \
+        when today is missing. Call `day` for today and for yesterday; if yesterday has no \
         work, follow `previous_day` back to the last day that does. For each of the two days give three to six \
         bullets on the work itself, grouped by thread, leaving out leisure and chores. Open an `activity` only when a \
         title is too vague to say what was done. End with anything that looks unfinished.
@@ -72,8 +73,9 @@ public struct AgentPrompt: Sendable {
         """
         Recap my day \(args["date"] ?? "today") from my Screencap history. Call `day` with that date. Tell it in a few \
         short paragraphs in time order: the main threads and how long each took, what I got done, what I read or \
-        decided that matters, and what I left open. Then list the top places by time. Open an `activity` only where \
-        a title leaves the work unclear.
+        decided that matters, and what I left open. Its summary, and `periods` for that date, help with that; they \
+        were written from screen text and can be wrong, so check what matters. Then list the top places by time. \
+        Open an `activity` only where a title or summary leaves the work unclear.
         """
       }),
     AgentPrompt(
@@ -86,7 +88,8 @@ public struct AgentPrompt: Sendable {
         query of its name or subject; if no thread fits, `search` words that would have been on screen. Read the \
         thread with `thread`, then open its latest activity or two with `activity`. Tell me when I last worked on it, \
         where I stopped (the page, file or message that was open), what was decided or still open, and the most \
-        likely next step.
+        likely next step. Once you know the file, repository, document or conversation, read it from its own \
+        source when you can, rather than from screen text.
         """
       }),
   ]

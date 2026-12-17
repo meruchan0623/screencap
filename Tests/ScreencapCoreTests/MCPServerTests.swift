@@ -54,8 +54,10 @@ import Testing
     #expect(try s.send(["jsonrpc": "2.0", "id": "p", "method": "ping"])["result"] == [:])
 
     let tools = try #require(try s.send(["jsonrpc": "2.0", "id": 2, "method": "tools/list"])["result"]?["tools"]?.array)
-    #expect(tools.map { $0["name"] } == ["search", "day", "threads", "thread", "activity", "now", "screenshot"])
-    #expect(tools.allSatisfy { $0["annotations"]?["readOnlyHint"] == true && $0["annotations"]?["openWorldHint"] == false })
+    #expect(tools.map { $0["name"] } == ["status", "search", "day", "periods", "threads", "thread", "activity", "now", "screenshot", "pause", "resume"])
+    // Only pause and resume change anything, and only the shared pause.
+    #expect(tools.allSatisfy { $0["annotations"]?["readOnlyHint"] == .bool(!["pause", "resume"].contains($0["name"]?.string ?? "")) })
+    #expect(tools.allSatisfy { $0["annotations"]?["openWorldHint"] == false && $0["annotations"]?["destructiveHint"] == false })
     #expect(tools.allSatisfy { $0["inputSchema"]?["type"] == "object" && $0["outputSchema"]?["type"] == "object" })
 
     let result = try s.call("day", ["date": "2026-10-14"])

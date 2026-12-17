@@ -16,6 +16,10 @@ public final class MCPServer {
   let location: StoreLocation
   /// The person's two switches, read on every call so a change in Settings applies to the next one.
   let access: () -> AgentSettings
+  /// The rest of the person's settings, for `status`; also read on every call.
+  let settings: () -> Settings
+  /// The pause `pause` and `resume` set, shared with the app through its defaults.
+  let pauses: CapturePauseStore
   let log: AgentAccessLog
   let time: AgentTime
   let now: @Sendable () -> Double
@@ -24,12 +28,17 @@ public final class MCPServer {
   /// The client that opened this process with `initialize`, for the access log.
   private var legacyClient: String?
 
+  /// `settings` and `pauses` default to the app's own defaults domain, which is where they live when `Screencap mcp`
+  /// runs from inside the app bundle; a caller reading settings from another domain passes both.
   public init(
-    location: StoreLocation, access: @escaping () -> AgentSettings, version: String, time: AgentTime = AgentTime(),
+    location: StoreLocation, access: @escaping () -> AgentSettings, settings: (() -> Settings)? = nil,
+    pauses: CapturePauseStore = CapturePauseStore(), version: String, time: AgentTime = AgentTime(),
     now: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 }
   ) {
     self.location = location
     self.access = access
+    self.settings = settings ?? { SettingsStore().current }
+    self.pauses = pauses
     self.log = AgentAccessLog(location: location)
     self.time = time
     self.now = now
@@ -138,6 +147,8 @@ public final class MCPServer {
 
   static let accessOff =
     "The person has not let agents read their Screencap history. They can turn it on in Screencap's Settings (right-click the menu-bar icon, then Settings, then Agents: \"Let agents read my history\"). Tell them; do not retry until they have."
+  static let captureControlOff =
+    "The person has not let agents pause or resume Screencap. They can pause it themselves from the menu-bar icon, or allow agents to in Screencap's Settings (right-click the menu-bar icon, then Settings, then Agents: \"Let agents pause capture\"). Tell them; do not retry until they have."
   static let screenshotsOff =
     "The person has not let agents see screenshots. The text tools still work. They can allow screenshots in Screencap's Settings (right-click the menu-bar icon, then Settings, then Agents: \"Include screenshots\")."
 
@@ -153,9 +164,16 @@ public final class MCPServer {
     }
     guard access.isEnabled else { return refuse(Self.accessOff, "agent access is off") }
     if name == "screenshot", !access.includesScreenshots { return refuse(Self.screenshotsOff, "screenshots are off") }
+    if ["pause", "resume"].contains(name), !access.allowsCaptureControl {
+      return refuse(Self.captureControlOff, "capture control is off")
+    }
 
     do {
-      let output = try openTools().call(name, arguments: params["arguments"] ?? .null)
+      var tools = try openTools()
+      var current = settings()
+      current.agents = access
+      tools.host = AgentHost(settings: current, pauses: pauses, client: client)
+      let output = try tools.call(name, arguments: params["arguments"] ?? .null)
       log.append(.init(at: now(), client: client, tool: name, summary: output.summary, allowed: true))
       var content: [JSONValue] = [["type": "text", "text": .string(output.structured.serialized())]]
       if let image = output.image {

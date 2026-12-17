@@ -3,8 +3,8 @@
   "name": "screencap",
   "display_name": "Screencap",
   "version": "2.2.3",
-  "description": "Search your Mac’s screen history with the read-only server in Screencap.app.",
-  "long_description": "Requires Screencap in /Applications on an Apple Silicon Mac running macOS 26 or later. Open the app and enable Settings > Agents > Let agents read my history. Screenshots require separate consent. Your assistant may send results to its AI provider.",
+  "description": "Search your Mac’s screen history with the server in Screencap.app. It only reads, unless you let agents pause capture.",
+  "long_description": "Requires Screencap in /Applications on an Apple Silicon Mac running macOS 26 or later. Open the app and enable Settings > Agents > Let agents read my history. Screenshots, and letting agents pause or resume capture, each require separate consent. Your assistant may send results to its AI provider.",
   "author": {
     "name": "Yahor Barkouski",
     "url": "https://github.com/yahorbarkouski"
