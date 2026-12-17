@@ -26,7 +26,7 @@ public struct Corrections: Sendable {
     } else {
       target = ActivityThread(name: "", summary: "", createdAt: activity.startAt, lastSeenAt: activity.endAt)
       target.captions = [caption]
-      target = try await engine.refreshedCard(target)
+      target = try await engine.refreshedCard(target, activities: [activity])
     }
     return try database.applyMove(activity: activity, caption: caption, to: target)
   }
@@ -57,7 +57,7 @@ public struct Corrections: Sendable {
     var target = ActivityThread(
       name: "", summary: "", category: source.category, createdAt: first.startAt, lastSeenAt: last.endAt)
     target.captions = Array(leaving.compactMap(\.caption).filter { !$0.isEmpty }.suffix(ThreadCard.captionMemory))
-    let named = try await engine.refreshedCard(target)
+    let named = try await engine.refreshedCard(target, activities: leaving)
     target = try await database.writer.write { db in
       var inserted = named
       try inserted.insert(db)
@@ -151,7 +151,8 @@ public struct Corrections: Sendable {
           try AppDatabase.enqueueBackup(db, .delete, objectKey: BackupKeys.frame(capture: capture), localPath: nil, at: now)
         }
         try AppDatabase.addTombstone(db, kind: "capture", id: capture.id, at: now)
-        try db.execute(sql: "DELETE FROM captureSearch WHERE captureID = ?", arguments: [capture.id])
+        // The index row shares the capture's rowid; matching on captureID (not indexed) would scan the whole index.
+        try db.execute(sql: "DELETE FROM captureSearch WHERE rowid = (SELECT rowid FROM capture WHERE id = ?)", arguments: [capture.id])
         try db.execute(sql: "DELETE FROM capture WHERE id = ?", arguments: [capture.id])
       }
       for day in Set(captures.map { BackupKeys.day($0.at) }) {
@@ -173,6 +174,13 @@ public struct Corrections: Sendable {
       try db.execute(sql: "DELETE FROM decision WHERE subject = ?", arguments: ["activity:\(activityID)"])
       try db.execute(sql: "DELETE FROM activity WHERE id = ?", arguments: [activityID])
       try AppDatabase.addTombstone(db, kind: "activity", id: String(activityID), at: now)
+      // Summaries of the hours it spanned, and their days, as a forget of the same captures removes them.
+      let digestIDs =
+        captures.isEmpty
+        ? try AppDatabase.digestIDs(db, overlapping: activity.startAt, activity.endAt)
+        : try AppDatabase.digestIDs(db, containing: captures.map(\.at))
+      try AppDatabase.deleteDigests(db, ids: digestIDs, now: now)
+      try AppDatabase.bumpDigestEpoch(db)
       var correction = Correction(kind: .delete, payload: "activity \(activityID), \(captures.count) captures", at: now)
       try correction.insert(db)
     }

@@ -175,10 +175,20 @@ extension AppDatabase {
   }
 
   /// Removes everything the engine decided (boundaries, activities, threads, the decision log), keeping captures,
-  /// their text, markers and corrections, so the engine can run over the captures again.
-  public func clearUnderstanding() throws {
+  /// their text, markers and corrections, so the engine can run over the captures again. Summaries go only where
+  /// captures remain to write them again from: the hours and days that outlived their captures are all that is
+  /// left of them.
+  public func clearUnderstanding(now: Double = Date().timeIntervalSince1970) throws {
     try writer.write { db in
       for table in ["activity", "thread", "boundary", "decision"] { try db.execute(sql: "DELETE FROM \(table)") }
+      let digestIDs = try Int64.fetchAll(
+        db,
+        sql: """
+          SELECT id FROM periodDigest p
+          WHERE EXISTS (SELECT 1 FROM capture c WHERE c.at >= p.startAt AND c.at < p.endAt)
+          """)
+      try Self.deleteDigests(db, ids: digestIDs, now: now)
+      try Self.bumpDigestEpoch(db)
     }
   }
 

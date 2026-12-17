@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import GRDB
 import Testing
 
 @testable import ScreencapCore
@@ -118,5 +119,126 @@ import Testing
     #expect(!BackupService.isFrameFile("/Users/someone/.ssh/id_ed25519"))
     #expect(!BackupService.isFrameFile("Frames/../../.ssh/id_ed25519"))
     #expect(!BackupService.isFrameFile("/Users/someone/Frames/../.zshrc.heic"))
+  }
+}
+
+/// Period digests in day files, tombstones and restore (plan §12.3, "备份细节").
+@Suite struct DigestBackupTests {
+  typealias F = DigestFixture
+
+  func dayFile() throws -> String {
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent("day-\(UUID().uuidString).sqlite").path
+    _ = try AppDatabase(path: path)
+    return path
+  }
+
+  @Test func aDayFileCarriesTheDaysDigestsWithoutTheirClaims() throws {
+    let (_, database) = try temporaryStore()
+    let hour = try F.written(database, .hour, F.hour(1), title: "Planned the Kyoto trip")
+    try F.written(database, .hour, F.hour(30), title: "Another day")
+    let running = try database.upsertDigestShell(
+      level: .hour, window: F.hour(2), tier: .standard, state: .pending, reason: "", promptVersion: 1, inputDigest: "in",
+      facts: F.facts(), now: 1)
+    #expect(try database.claimDigest(id: running.id!, token: "t", leaseUntil: 99, epoch: 0, reserve: nil))
+    #expect(AppDatabase.dayFileTables.contains("periodDigest"))
+
+    let file = try dayFile()
+    try database.exportDayRows(start: 0, end: 86_400, into: file, exportedAt: 10)
+    let rows = try DatabaseQueue(path: file).read { db in
+      try Row.fetchAll(db, sql: "SELECT id, title, state, claimToken, leaseUntil FROM periodDigest ORDER BY startAt")
+    }
+    #expect(rows.map { $0["id"] as Int64 } == [hour.id!, running.id!])
+    #expect(rows.allSatisfy { ($0["claimToken"] as String?) == nil && ($0["leaseUntil"] as Double?) == nil })
+    #expect(try DatabaseQueue(path: file).read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM modelSpend") } == 0)
+
+    // Restored elsewhere, the row mid-claim is waiting again and the index finds the text.
+    let (_, target) = try temporaryStore()
+    #expect(try target.applyDayFile(at: file, ifExportedAfter: nil))
+    try target.rebuildSearchIndex()
+    #expect(try target.digest(id: running.id!)?.state == .pending)
+    #expect(try target.searchDigests("Kyoto", from: nil, to: nil, limit: 10, offset: 0).map(\.id) == [hour.id])
+  }
+
+  @Test func tombstonesFromAnOlderBuildStillDecode() throws {
+    let old = try JSONDecoder().decode(Tombstones.self, from: Data(#"{"captures":["a"],"activities":[3]}"#.utf8))
+    #expect(old == Tombstones(captures: ["a"], activities: [3], digests: []))
+    #expect(try JSONDecoder().decode(Tombstones.self, from: Data("{}".utf8)) == Tombstones())
+    let now = Tombstones(captures: [], activities: [], digests: [7, 9])
+    #expect(try JSONDecoder().decode(Tombstones.self, from: try JSONEncoder().encode(now)) == now)
+  }
+
+  /// The snapshot has the hour's first summary; after a forget the hour was written again under a new id, carried
+  /// by a later day file. The old id's tombstone must not take the new row.
+  @Test func restoreKeepsARowRebuiltAfterAForget() throws {
+    let (_, source) = try temporaryStore()
+    try F.capture(source, "a", at: 3700)
+    try F.capture(source, "b", at: 3800)
+    let first = try F.written(source, .hour, F.hour(1), title: "Planned the Kyoto trip")
+    let snapshot = FileManager.default.temporaryDirectory.appendingPathComponent("snap-\(UUID().uuidString).sqlite").path
+    try source.writeSnapshot(to: snapshot, takenAt: 100)
+
+    _ = try source.forget(ForgetRequest(start: 3650, end: 3750), now: 200)
+    #expect(try source.digest(id: first.id!) == nil)
+    let rebuilt = try F.written(source, .hour, F.hour(1), title: "Tuned the tokenizer")
+    #expect(rebuilt.id != first.id)
+    let file = try dayFile()
+    try source.exportDayRows(start: 0, end: 86_400, into: file, exportedAt: 300)
+
+    let target = try AppDatabase(path: snapshot)
+    #expect(try target.searchDigests("Kyoto", from: nil, to: nil, limit: 10, offset: 0).map(\.id) == [first.id])
+    #expect(try target.applyDayFile(at: file, ifExportedAfter: try target.snapshotTakenAt()))
+    let tombstones = try source.tombstones()
+    #expect(tombstones.digests == [first.id!])
+    try target.apply(tombstones)
+    try target.rebuildSearchIndex()
+
+    let restored = try #require(try target.digest(level: .hour, startAt: 3600))
+    #expect(restored.id == rebuilt.id && restored.title == "Tuned the tokenizer")
+    #expect(try target.searchDigests("Kyoto", from: nil, to: nil, limit: 10, offset: 0).isEmpty)
+    #expect(try target.searchDigests("tokenizer", from: nil, to: nil, limit: 10, offset: 0).map(\.id) == [rebuilt.id])
+    // A deleted id is never handed out again on the restored store.
+    let next = try target.upsertDigestShell(
+      level: .hour, window: F.hour(5), tier: .standard, state: .pending, reason: "", promptVersion: 1, inputDigest: "in",
+      facts: F.facts(), now: 1)
+    #expect(next.id! > rebuilt.id!)
+    #expect(try target.tombstones().digests == [first.id!])
+  }
+
+  /// Model spend is not backed up: a snapshot leaves it behind, and a restore from an older snapshot that carried it
+  /// starts with none.
+  @Test func modelSpendStaysOutOfSnapshotsAndRestores() throws {
+    let (_, source) = try temporaryStore()
+    try F.written(source, .hour, F.hour(1), title: "Planned the Kyoto trip")
+    try source.writer.write { db in
+      try db.execute(
+        sql: "INSERT INTO modelSpend (day, endpointID, purpose, calls, reservedTokens, inputTokens, costUSD) VALUES ('1970-01-01', 'e1', 'hour', 2, 0, 900, 0.5)")
+    }
+    let snapshot = FileManager.default.temporaryDirectory.appendingPathComponent("snap-\(UUID().uuidString).sqlite").path
+    try source.writeSnapshot(to: snapshot, takenAt: 100)
+    #expect(try F.count(source, "SELECT COUNT(*) FROM modelSpend") == 1)
+    let restored = try AppDatabase(path: snapshot)
+    #expect(try F.count(restored, "SELECT COUNT(*) FROM modelSpend") == 0)
+    #expect(try F.count(restored, "SELECT COUNT(*) FROM periodDigest") == 1)
+    #expect(try restored.snapshotTakenAt() == 100)
+
+    // An older build's snapshot still holds spend: the restore's last step clears it.
+    try restored.writer.write { db in
+      try db.execute(
+        sql: "INSERT INTO modelSpend (day, endpointID, purpose, calls, reservedTokens) VALUES ('1970-01-01', 'e1', 'hour', 1, 0)")
+    }
+    try restored.markOutboxDone()
+    #expect(try F.count(restored, "SELECT COUNT(*) FROM modelSpend") == 0)
+  }
+
+  @Test func tombstonesDeleteDigestsAndKeepTheirIDsRetired() throws {
+    let (_, database) = try temporaryStore()
+    let row = try F.written(database, .hour, F.hour(1), title: "Planned the Kyoto trip")
+    try database.apply(Tombstones(digests: [row.id!, 40]))
+    #expect(try database.digest(id: row.id!) == nil)
+    #expect(try database.searchDigests("Kyoto", from: nil, to: nil, limit: 10, offset: 0).isEmpty)
+    let next = try database.upsertDigestShell(
+      level: .hour, window: F.hour(2), tier: .standard, state: .pending, reason: "", promptVersion: 1, inputDigest: "in",
+      facts: F.facts(), now: 1)
+    #expect(next.id == 41)
   }
 }

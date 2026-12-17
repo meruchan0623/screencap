@@ -135,18 +135,50 @@ extension AppDatabase {
           .map { ($0["state"] as String, $0["n"] as Int) })
     }
   }
+
+  /// Drops queued frame uploads whose capture is gone, as after retention removes old captures and their files: the
+  /// file no longer exists, so the job could only fail and back off forever. Returns how many were dropped.
+  @discardableResult
+  public func dropOrphanedFrameUploads() throws -> Int {
+    try writer.write { db in
+      try db.execute(
+        sql: """
+          DELETE FROM backupOutbox
+          WHERE kind = ? AND state = 'pending' AND localPath IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM capture c WHERE c.framePath = backupOutbox.localPath)
+          """,
+        arguments: [BackupJobKind.frame.rawValue])
+      return db.changesCount
+    }
+  }
 }
 
 // MARK: - Tombstones
 
 /// The ids the user deleted. A restore deletes them from the snapshot and day files it applies.
+///
+/// Digests are named by `periodDigest.id`, which AUTOINCREMENT never reuses: a summary written again for the same
+/// hour after a forget has a new id, so restoring never deletes it by mistake.
 public struct Tombstones: Codable, Sendable, Equatable {
   public var captures: [String] = []
   public var activities: [Int64] = []
+  public var digests: [Int64] = []
 
-  public init(captures: [String] = [], activities: [Int64] = []) {
+  public init(captures: [String] = [], activities: [Int64] = [], digests: [Int64] = []) {
     self.captures = captures
     self.activities = activities
+    self.digests = digests
+  }
+
+  private enum CodingKeys: String, CodingKey { case captures, activities, digests }
+
+  /// Every list may be missing: a tombstone file uploaded by an older build has no `digests`, and failing on it
+  /// would fail the whole restore.
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    captures = try c.decodeIfPresent([String].self, forKey: .captures) ?? []
+    activities = try c.decodeIfPresent([Int64].self, forKey: .activities) ?? []
+    digests = try c.decodeIfPresent([Int64].self, forKey: .digests) ?? []
   }
 }
 
@@ -159,7 +191,8 @@ extension AppDatabase {
     try reader.read { db in
       Tombstones(
         captures: try String.fetchAll(db, sql: "SELECT id FROM tombstone WHERE kind = 'capture' ORDER BY id"),
-        activities: try String.fetchAll(db, sql: "SELECT id FROM tombstone WHERE kind = 'activity'").compactMap { Int64($0) }.sorted())
+        activities: try String.fetchAll(db, sql: "SELECT id FROM tombstone WHERE kind = 'activity'").compactMap { Int64($0) }.sorted(),
+        digests: try String.fetchAll(db, sql: "SELECT id FROM tombstone WHERE kind = 'digest'").compactMap { Int64($0) }.sorted())
     }
   }
 
@@ -176,6 +209,18 @@ extension AppDatabase {
         try db.execute(sql: "DELETE FROM decision WHERE subject = ?", arguments: ["activity:\(id)"])
         try Self.addTombstone(db, kind: "activity", id: String(id), at: at)
       }
+      for id in tombstones.digests {
+        try db.execute(sql: "DELETE FROM digestSearch WHERE rowid = ?", arguments: [id])
+        try db.execute(sql: "DELETE FROM periodDigest WHERE id = ?", arguments: [id])
+        try Self.addTombstone(db, kind: "digest", id: String(id), at: at)
+      }
+      // A deleted id must never be handed out again here, or a later restore would delete the new row it names.
+      if let highest = tombstones.digests.max() {
+        try db.execute(sql: "UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'periodDigest'", arguments: [highest])
+        if db.changesCount == 0 {
+          try db.execute(sql: "INSERT INTO sqlite_sequence (name, seq) VALUES ('periodDigest', ?)", arguments: [highest])
+        }
+      }
     }
   }
 }
@@ -184,7 +229,9 @@ extension AppDatabase {
 
 extension AppDatabase {
   /// The tables a day file carries, in an order where every row's references come first.
-  static let dayFileTables = ["capture", "captureText", "boundary", "thread", "activity", "decision", "correction", "marker"]
+  static let dayFileTables = [
+    "capture", "captureText", "boundary", "thread", "activity", "decision", "correction", "marker", "periodDigest",
+  ]
 
   /// Copies one UTC day's rows, and every thread, into the day file at `path` (which already has the schema), with
   /// the moment of export, which a restore compares with the snapshot's.
@@ -202,16 +249,31 @@ extension AppDatabase {
         try db.execute(sql: "INSERT INTO day.decision SELECT * FROM main.decision WHERE createdAt >= ? AND createdAt < ?", arguments: range)
         try db.execute(sql: "INSERT INTO day.correction SELECT * FROM main.correction WHERE at >= ? AND at < ?", arguments: range)
         try db.execute(sql: "INSERT INTO day.marker SELECT * FROM main.marker WHERE at >= ? AND at < ?", arguments: range)
+        // Summaries by the UTC day of their start; a claim in flight and its reservation stay on this Mac.
+        try db.execute(
+          sql: """
+            INSERT INTO day.periodDigest (\(Self.digestColumns.joined(separator: ", ")), claimToken, leaseUntil, reservation)
+            SELECT \(Self.digestColumns.joined(separator: ", ")), NULL, NULL, NULL
+            FROM main.periodDigest WHERE startAt >= ? AND startAt < ?
+            """, arguments: range)
         try db.execute(sql: "INSERT INTO day.meta (key, value) VALUES ('backup.exportedAt', ?)", arguments: [String(exportedAt)])
         return .commit
       }
     }
   }
 
-  /// Writes this whole database into `path` (`VACUUM INTO`), stamped with the moment it was taken.
+  /// Writes this whole database into `path` (`VACUUM INTO`), stamped with the moment it was taken. Model spend is not
+  /// backed up: the copy's `modelSpend` is emptied before it leaves this Mac.
   public func writeSnapshot(to path: String, takenAt: Double) throws {
     try setMeta("backup.snapshotAt", String(takenAt))
     try writer.writeWithoutTransaction { db in try db.execute(sql: "VACUUM INTO ?", arguments: [path]) }
+    let copy = try DatabaseQueue(path: path)
+    try copy.writeWithoutTransaction { db in
+      guard try db.tableExists("modelSpend") else { return }
+      try db.execute(sql: "DELETE FROM modelSpend")
+      try db.execute(sql: "VACUUM")
+    }
+    try copy.close()
   }
 
   /// When the snapshot this store was restored from was taken; nil when it did not come from one.
@@ -232,7 +294,8 @@ extension AppDatabase {
       if let snapshotAt, exportedAt <= snapshotAt { return false }
       try db.inTransaction {
         try db.execute(sql: "PRAGMA defer_foreign_keys = ON")
-        for table in Self.dayFileTables { try Self.upsertRows(db, table: table, from: "day") }
+        for table in Self.dayFileTables where table != "periodDigest" { try Self.upsertRows(db, table: table, from: "day") }
+        try Self.upsertDigests(db, from: "day")
         return .commit
       }
       return true
@@ -253,6 +316,38 @@ extension AppDatabase {
         """)
   }
 
+  /// The columns of `periodDigest` a day file carries and a restore writes: all but the lease and reservation.
+  static let digestColumns = [
+    "id", "level", "startAt", "endAt", "day", "tzID", "tzOffset", "tier", "state", "reason", "partial", "promptVersion",
+    "inputDigest", "epoch", "title", "summary", "body", "facts", "usedImages", "endpointID", "model", "inputTokens",
+    "cacheReadTokens", "cacheWriteTokens", "outputTokens", "reasoningTokens", "costUSD", "latencyMS", "attempts", "lastError",
+    "createdAt",
+  ]
+
+  /// Applies a day file's summaries by window (`ON CONFLICT(level,startAt)`), not by id: after a forget the same hour
+  /// may have been written again under a new id, and the file's row (newer than what is here) brings its id along,
+  /// so the tombstone of the old id cannot delete it. A row here holding one of the file's ids for another window
+  /// cannot happen (ids are never reused) but would block the insert, so it goes first. A row restored mid-claim is
+  /// waiting again.
+  static func upsertDigests(_ db: Database, from source: String) throws {
+    let list = digestColumns.map { "\"\($0)\"" }.joined(separator: ", ")
+    let updates = digestColumns.filter { !["level", "startAt"].contains($0) }.map { "\"\($0)\" = excluded.\"\($0)\"" }
+    try db.execute(
+      sql: """
+        DELETE FROM main.periodDigest WHERE EXISTS (
+          SELECT 1 FROM \(source).periodDigest d
+          WHERE d.id = main.periodDigest.id AND (d.level != main.periodDigest.level OR d.startAt != main.periodDigest.startAt))
+        """)
+    try db.execute(
+      sql: """
+        INSERT INTO main.periodDigest (\(list)) SELECT \(list) FROM \(source).periodDigest WHERE true
+        ON CONFLICT(level, startAt) DO UPDATE SET \(updates.joined(separator: ", ")),
+          claimToken = NULL, leaseUntil = NULL, reservation = NULL
+        """)
+    try db.execute(
+      sql: "UPDATE main.periodDigest SET state = 'pending', claimToken = NULL, leaseUntil = NULL, reservation = NULL WHERE state = 'running'")
+  }
+
   public func capturesWithFrames() throws -> [Capture] {
     try reader.read { db in try Capture.fetchAll(db, sql: "SELECT * FROM capture WHERE framePath IS NOT NULL ORDER BY at") }
   }
@@ -263,21 +358,32 @@ extension AppDatabase {
     }
   }
 
-  /// Rebuilds the full-text index from capture rows and their stored text.
+  /// Rebuilds the full-text indexes from capture rows and their stored text, in the index's form (`SearchText`), and
+  /// from the period digests (`digestSearch`).
   public func rebuildSearchIndex() throws {
     try writer.write { db in
+      try Self.rebuildDigestSearch(db)
+      db.add(function: SearchText.sqlFunction)
       try db.execute(sql: "DELETE FROM captureSearch")
       try db.execute(sql: """
         INSERT INTO captureSearch (rowid, captureID, title, host, body)
-        SELECT c.rowid, c.id, COALESCE(c.windowTitle, ''), COALESCE(c.urlHost, ''),
-          COALESCE((SELECT group_concat(json_extract(value, '$.text'), ' ') FROM captureText t, json_each(t.lines) WHERE t.captureID = c.id), '')
+        SELECT c.rowid, c.id, screencap_search_text(COALESCE(c.windowTitle, '')), screencap_search_text(COALESCE(c.urlHost, '')),
+          screencap_search_text(
+            COALESCE((SELECT group_concat(json_extract(value, '$.text'), ' ') FROM captureText t, json_each(t.lines) WHERE t.captureID = c.id), '')
+              || COALESCE(' ' || (SELECT axText FROM captureText t WHERE t.captureID = c.id), ''))
         FROM capture c
         """)
     }
   }
 
+  /// The last step of a restore: everything in the outbox the snapshot carried is already in the bucket, and the model
+  /// spend a snapshot from an older build may carry is the source Mac's, not this one's (spend is not backed up), so
+  /// it is cleared.
   public func markOutboxDone() throws {
-    try writer.write { db in try db.execute(sql: "UPDATE backupOutbox SET state = 'done', lastError = NULL") }
+    try writer.write { db in
+      try db.execute(sql: "UPDATE backupOutbox SET state = 'done', lastError = NULL")
+      if try db.tableExists("modelSpend") { try db.execute(sql: "DELETE FROM modelSpend") }
+    }
   }
 
   /// A digest of every row of `table` in primary-key order, for checking that a restore matches its source.

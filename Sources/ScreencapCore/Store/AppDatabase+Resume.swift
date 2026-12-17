@@ -236,7 +236,7 @@ extension AppDatabase {
         sql: """
           SELECT a.threadID AS threadID, c.id AS captureID, MAX(c.at) AS at
           FROM activity a JOIN capture c
-            ON c.isFocusedDisplay = 1 AND c.framePath IS NOT NULL AND c.at >= a.startAt AND c.at < a.endAt
+            ON c.isFocusedDisplay = 1 AND c.duplicateOf IS NULL AND c.at >= a.startAt AND c.at < a.endAt
           WHERE a.threadID IS NOT NULL
           GROUP BY a.threadID
           """)

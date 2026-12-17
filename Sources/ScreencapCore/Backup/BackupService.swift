@@ -107,6 +107,8 @@ public actor BackupService {
       try await upload(try JSONEncoder().encode(try database.tombstones()), as: BackupKeys.tombstones)
     case .frame:
       guard let path = job.localPath, Self.isFrameFile(path) else { return }
+      // A frame deleted before it went up (text-only mode, retention, forget) has nothing left to back up.
+      guard FileManager.default.fileExists(atPath: location.url(path).path) else { return }
       try await upload(try Data(contentsOf: location.url(path)), as: job.objectKey)
     case .rows:
       let file = try exportDay(BackupKeys.name(of: job.objectKey))

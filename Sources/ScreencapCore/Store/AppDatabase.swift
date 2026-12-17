@@ -217,6 +217,55 @@ public final class AppDatabase: Sendable {
         t.primaryKey(["threadID", "thingID"])
       }
     }
+    // The focused window's text as the app exposes it to accessibility (`AXText`), one line per row of text, kept
+    // beside OCR's `lines` so their JSON keeps its shape. A capture whose text was not OCR'd can have a row with
+    // `lines = '[]'` and only this.
+    migrator.registerMigration("v9-ax-text") { db in
+      try db.alter(table: "captureText") { t in t.add(column: "axText", .text) }
+    }
+    // Captures refused for privacy, counted per local day and reason (`CaptureGate.BlockReason`).
+    migrator.registerMigration("v10-blocked-counts") { db in
+      try db.create(table: "blockedCapture") { t in
+        t.column("day", .text).notNull()
+        t.column("reason", .text).notNull()
+        t.column("count", .integer).notNull()
+        t.column("lastAt", .double).notNull()
+        t.primaryKey(["day", "reason"])
+      }
+    }
+    // The search index again, with every CJK character a word of its own (`SearchText`), so Chinese and Japanese
+    // are found from any substring and not only from the start of a run of characters.
+    migrator.registerMigration("v11-cjk-search") { db in
+      db.add(function: SearchText.sqlFunction)
+      // The rows wait in the temporary database, so the old index's pages are free for the new one and the store
+      // does not grow by a second copy. Rows whose capture is gone are left behind.
+      try db.execute(
+        sql: """
+          CREATE TEMP TABLE searchRows AS
+          SELECT s.rowid AS id, s.captureID, s.title, s.host, s.body FROM captureSearch s WHERE s.rowid IN (SELECT rowid FROM capture)
+          """)
+      try db.drop(table: "captureSearch")
+      try db.create(virtualTable: "captureSearch", using: FTS5()) { t in
+        t.tokenizer = .unicode61(diacritics: .remove)
+        t.column("captureID").notIndexed()
+        t.column("title")
+        t.column("host")
+        t.column("body")
+      }
+      try db.execute(
+        sql: """
+          INSERT INTO captureSearch (rowid, captureID, title, host, body)
+          SELECT id, captureID, screencap_search_text(title), screencap_search_text(host), screencap_search_text(body)
+          FROM temp.searchRows ORDER BY id
+          """)
+      try db.execute(sql: "DROP TABLE temp.searchRows")
+      // Deleting a row removes its words from the index's pages too (SQLite 3.42 and later); the setting is kept.
+      try db.execute(sql: "INSERT INTO captureSearch(captureSearch, rank) VALUES('secure-delete', 1)")
+      try db.execute(sql: "INSERT INTO captureSearch(captureSearch) VALUES('optimize')")
+    }
+    // Hour and day summaries of what was on screen, their search index, and what the model calls cost
+    // (`AppDatabase+Digests.swift`).
+    migrator.registerMigration("v12-period-digests") { db in try createPeriodDigests(db) }
     return migrator
   }
 }
