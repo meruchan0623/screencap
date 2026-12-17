@@ -36,8 +36,12 @@ actor CanvasLoader {
   static func day(database: AppDatabase, grouper: CanvasGrouper, from start: Date, to end: Date) throws -> CanvasDay {
     let (from, to) = (start.timeIntervalSince1970, end.timeIntervalSince1970)
     let threads = Dictionary(uniqueKeysWithValues: try database.allThreads().compactMap { thread in thread.id.map { ($0, thread.name) } })
-    return grouper.day(
+    var day = grouper.day(
       activities: try database.activities(from: from, to: to), captures: try database.focusedCaptures(from: from, to: to), threads: threads,
       from: from, to: to)
+    // Captures with no thread yet: named in the person's language.
+    let unsorted = L10n.text("Not sorted yet")
+    for index in day.threads.indices where day.threads[index].id == 0 { day.threads[index].name = unsorted }
+    return day
   }
 }

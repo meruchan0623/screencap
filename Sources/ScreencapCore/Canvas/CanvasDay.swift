@@ -6,7 +6,7 @@ public struct CanvasShot: Sendable, Equatable, Identifiable {
   public var captureID: String
   public var activityID: Int64
   public var at: Double
-  public var thumbPath: String
+  public var thumbPath: String?
   public var framePath: String?
   public var pixelWidth: Int
   public var pixelHeight: Int

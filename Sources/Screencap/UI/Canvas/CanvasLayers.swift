@@ -104,6 +104,7 @@ final class PlateLayers {
   private let pin = StillLayer()
   private let clock = CanvasText()
   private let clockBack = StillLayer()
+  private let fallbackText = CanvasText()
   private let span: ClosedRange<Double>
   private(set) var shown: Int
   /// The picture is the full frame rather than the thumbnail.
@@ -111,6 +112,10 @@ final class PlateLayers {
   private var titleStyle: (size: CGFloat, dark: CGColor)?
   private var titleText = NSAttributedString()
   private var timeText = NSAttributedString()
+  /// What a screen with no picture (text-only mode) shows in its place: a heading and the first lines of its text.
+  private var fallback: (heading: String, body: String)?
+  private var lastZoom: CGFloat = 1
+  private var lastColors: CanvasColors?
 
   init(_ plate: CanvasLayout.Plate, block: CanvasLayout.Block, span: ClosedRange<Double>, scale: CGFloat) {
     self.plate = plate
@@ -133,7 +138,9 @@ final class PlateLayers {
     icon.contentsGravity = .resizeAspect
     icon.masksToBounds = true
     caption.addSublayer(icon)
-    for text in [title, time, clock] { text.contentsScale = scale }
+    for text in [title, time, clock, fallbackText] { text.contentsScale = scale }
+    fallbackText.isHidden = true
+    picture.addSublayer(fallbackText)
     caption.addSublayer(title)
     caption.addSublayer(time)
     strip.masksToBounds = true
@@ -163,6 +170,14 @@ final class PlateLayers {
     let part = thing.shots[index].fill(Double(plate.frame.width / plate.frame.height))
     picture.contents = image
     picture.contentsRect = CGRect(x: part.x, y: part.y, width: part.width, height: part.height)
+    if image != nil { fallbackText.isHidden = true }
+  }
+
+  func showText(heading: String, body: String, index: Int) {
+    shown = index
+    picture.contents = nil
+    fallback = (heading, body)
+    layoutFallbackText()
   }
 
   /// How many pixels wide the whole screenshot would be for the part shown to be sharp.
@@ -179,12 +194,17 @@ final class PlateLayers {
     marks.fillColor = colors.ink4
     pin.backgroundColor = colors.ink
     titleStyle = nil
+    lastColors = colors
+    layoutFallbackText()
   }
 
   func setIcon(_ image: NSImage?) { icon.contents = image }
 
   /// Sizes everything under the picture for `zoom`: text keeps a readable size however far out, up to the room it has.
   func fit(zoom: CGFloat, colors: CanvasColors) {
+    lastZoom = zoom
+    lastColors = colors
+    layoutFallbackText()
     let width = plate.frame.width, height = plate.frame.height
     picture.borderWidth = min(max(0.5, 1 / zoom), 3)
     strip.isHidden = zoom < 0.5
@@ -223,6 +243,23 @@ final class PlateLayers {
       path.addRect(CGRect(x: start, y: 0, width: long, height: thick))
     }
     marks.path = path
+  }
+
+  private func layoutFallbackText() {
+    guard picture.contents == nil, let fallback, !(fallback.heading.isEmpty && fallback.body.isEmpty), let colors = lastColors else {
+      fallbackText.isHidden = true
+      return
+    }
+    fallbackText.isHidden = false
+    let zoom = max(lastZoom, 0.1)
+    let inset = min(16, max(6, 10 / zoom))
+    let boxWidth = max(0, (plate.frame.width - inset * 2) * zoom)
+    let boxHeight = max(0, (plate.frame.height - inset * 2) * zoom)
+    let attr = NSMutableAttributedString(attributedString: CanvasText.line(fallback.heading, .systemFont(ofSize: 13, weight: .semibold), colors.ink, wraps: true))
+    if !fallback.body.isEmpty {
+      attr.append(CanvasText.line("\n" + fallback.body, .systemFont(ofSize: 11), colors.ink4, wraps: true))
+    }
+    fallbackText.place(attr, at: CGPoint(x: inset, y: inset), size: CGSize(width: boxWidth, height: boxHeight), zoom: zoom, cuts: true)
   }
 
   // MARK: Skimming
@@ -296,7 +333,7 @@ final class BlockLayers {
     guard !also.isHidden else { return }
     var seen = Set<String>()
     let titles = block.also.map(\.title).filter { seen.insert($0).inserted }.joined(separator: ", ")
-    let alsoText = CanvasText.line("Also " + titles, .systemFont(ofSize: 13 * zoom), colors.ink5)
+    let alsoText = CanvasText.line(L10n.format("Also %@", titles), .systemFont(ofSize: 13 * zoom), colors.ink5)
     also.place(alsoText, at: block.alsoFrame.origin, size: CGSize(width: block.alsoFrame.width * zoom, height: 18 * zoom), zoom: zoom, cuts: true)
   }
 }

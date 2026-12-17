@@ -445,24 +445,57 @@ final class CanvasView: NSView {
 
   private func url(_ path: String) -> URL { location.url(path) }
 
+  /// A screen's text as a text-only plate shows it: its first lines in reading order, one to a line.
+  nonisolated static func screenText(_ lines: [OCRLine]) -> String {
+    TextPreview.lines(lines, limit: 12, maxLength: 90).joined(separator: "\n")
+  }
+
   private func load(_ plate: PlateLayers, _ index: Int) {
+    let shot = plate.thing.shots[index]
+    guard let thumbPath = shot.thumbPath ?? shot.framePath else {
+      let heading = plate.thing.title
+      if steps != nil {
+        let body = Self.screenText((try? model.database.ocrLines(captureID: shot.captureID)) ?? [])
+        return still { plate.showText(heading: heading, body: body, index: index) }
+      }
+      still { plate.show(nil, index: index) }
+      let database = model.database
+      Task { [weak self, weak plate] in
+        let body = await Task.detached(priority: .userInitiated) {
+          Self.screenText((try? database.ocrLines(captureID: shot.captureID)) ?? [])
+        }.value
+        guard let self, let plate, plate.shown == index, !plate.isSharp else { return }
+        self.still { plate.showText(heading: heading, body: body, index: index) }
+      }
+      return
+    }
     if steps != nil {
-      let image = ImageLoader.shared.now(url(plate.thing.shots[index].thumbPath), maxPixels: 480)
+      let image = ImageLoader.shared.now(url(thumbPath), maxPixels: 480)
       return still { plate.show(image?.canvasImage, index: index) }
     }
-    let url = url(plate.thing.shots[index].thumbPath)
+    let url = url(thumbPath)
     if let image = ImageLoader.shared.cached(url, maxPixels: 480) {
       still { plate.show(image.canvasImage, index: index) }
       return
     }
     still { plate.show(nil, index: index) }
-    Task { [weak plate] in
-      guard let image = await ImageLoader.shared.load(url, maxPixels: 480), let plate, plate.shown == index, !plate.isSharp else { return }
-      still { plate.show(image.canvasImage, index: index) }
-      let fade = CABasicAnimation(keyPath: "opacity")
-      fade.fromValue = 0
-      fade.duration = 0.14
-      plate.picture.add(fade, forKey: "appear")
+    Task { [weak self, weak plate] in
+      guard let self else { return }
+      if let image = await ImageLoader.shared.load(url, maxPixels: 480) {
+        guard let plate, plate.shown == index, !plate.isSharp else { return }
+        self.still { plate.show(image.canvasImage, index: index) }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.duration = 0.14
+        plate.picture.add(fade, forKey: "appear")
+      } else {
+        let database = self.model.database
+        let body = await Task.detached(priority: .userInitiated) {
+          Self.screenText((try? database.ocrLines(captureID: shot.captureID)) ?? [])
+        }.value
+        guard let plate, plate.shown == index, !plate.isSharp else { return }
+        self.still { plate.showText(heading: plate.thing.title, body: body, index: index) }
+      }
     }
   }
 
@@ -503,7 +536,9 @@ final class CanvasView: NSView {
     for plate in plates where visible.intersects(plate.plate.frame) {
       let shot = plate.thing.shots[plate.shown]
       let pixels = plate.pixelsNeeded(zoom: camera.zoom, scale: scale) > 560 ? FullFrame.maxPixels : 480
-      guard let image = ImageLoader.shared.now(url(pixels > 480 ? shot.framePath ?? shot.thumbPath : shot.thumbPath), maxPixels: pixels) else { continue }
+      guard let path = (pixels > 480 ? shot.framePath ?? shot.thumbPath : shot.thumbPath ?? shot.framePath),
+        let image = ImageLoader.shared.now(url(path), maxPixels: pixels)
+      else { continue }
       plate.isSharp = pixels > 480
       still { plate.show(image.canvasImage, index: plate.shown) }
     }
@@ -588,8 +623,8 @@ final class CanvasView: NSView {
     let cardScale = Self.cardScale(step)
     let date = Date(timeIntervalSince1970: summary.start)
     let name = NSMutableAttributedString(
-      attributedString: CanvasText.line(date.formatted(.dateTime.weekday(.wide)), .systemFont(ofSize: 12.5, weight: .semibold), colors.ink))
-    name.append(CanvasText.line("  " + date.formatted(.dateTime.day().month(.abbreviated)), .systemFont(ofSize: 12.5), colors.ink5))
+      attributedString: CanvasText.line(date.formatted(.dateTime.weekday(.wide).locale(L10n.locale)), .systemFont(ofSize: 12.5, weight: .semibold), colors.ink))
+    name.append(CanvasText.line("  " + date.formatted(.dateTime.day().month(.abbreviated).locale(L10n.locale)), .systemFont(ofSize: 12.5), colors.ink5))
     let threads = CanvasText.line(summary.threads.joined(separator: "   ·   "), .systemFont(ofSize: 12.5), colors.ink5, alignment: .right)
     let width = bounds.width * cardScale
     let left = CanvasText(), right = CanvasText()
@@ -749,23 +784,27 @@ final class CanvasView: NSView {
   }
 
   private func fillHero(_ shot: CanvasShot) {
+    guard let framePath = shot.framePath else {
+      still { hero.contents = nil }
+      return
+    }
     if steps != nil {
-      let image = ImageLoader.shared.now(url(shot.framePath ?? shot.thumbPath), maxPixels: FullFrame.maxPixels)
+      let image = ImageLoader.shared.now(url(framePath), maxPixels: FullFrame.maxPixels)
       return still { hero.contents = image?.canvasImage }
     }
-    let thumb = url(shot.thumbPath)
-    let frame = shot.framePath.map(url)
+    let thumb = shot.thumbPath.map(url)
+    let frame = url(framePath)
     let size = FullFrame.maxPixels
-    if let frame, let image = ImageLoader.shared.cached(frame, maxPixels: size) {
+    if let image = ImageLoader.shared.cached(frame, maxPixels: size) {
       still { hero.contents = image.canvasImage }
       return
     }
-    if let image = ImageLoader.shared.cached(thumb, maxPixels: 480) { still { hero.contents = image.canvasImage } }
+    if let thumb, let image = ImageLoader.shared.cached(thumb, maxPixels: 480) { still { hero.contents = image.canvasImage } }
     Task { [weak self] in
-      if self?.hero.contents == nil, let image = await ImageLoader.shared.load(thumb, maxPixels: 480), let self, self.opened?.shot == shot {
+      if let thumb, self?.hero.contents == nil, let image = await ImageLoader.shared.load(thumb, maxPixels: 480), let self, self.opened?.shot == shot {
         self.still { self.hero.contents = image.canvasImage }
       }
-      guard let frame, let image = await ImageLoader.shared.load(frame, maxPixels: size), let self, self.opened?.shot == shot else { return }
+      guard let image = await ImageLoader.shared.load(frame, maxPixels: size), let self, self.opened?.shot == shot else { return }
       self.still { self.hero.contents = image.canvasImage }
     }
   }
@@ -811,7 +850,7 @@ final class CanvasView: NSView {
     hovered = plate
     guard let plate, plate.thing.shots.count > 1 else { return }
     // The screens to skim over, decoded ahead.
-    let urls = plate.thing.shots.map { url($0.thumbPath) }
+    let urls = plate.thing.shots.compactMap { $0.thumbPath.map(url) }
     Task { for url in urls { _ = await ImageLoader.shared.load(url, maxPixels: 480) } }
   }
 
@@ -832,8 +871,12 @@ final class CanvasView: NSView {
       return sharpenNow()
     }
     plate.isSharp = false
-    let url = url(shots[index].thumbPath)
-    if let image = ImageLoader.shared.cached(url, maxPixels: 480) { still { plate.show(image.canvasImage, index: index) } }
+    if let thumbPath = shots[index].thumbPath {
+      let url = url(thumbPath)
+      if let image = ImageLoader.shared.cached(url, maxPixels: 480) { still { plate.show(image.canvasImage, index: index) } }
+    } else {
+      load(plate, index)
+    }
   }
 
   override func mouseDown(with event: NSEvent) {

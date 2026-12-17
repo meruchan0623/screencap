@@ -79,8 +79,14 @@ public struct CanvasGrouper: Sendable {
         current = activities[next]
         next += 1
       }
-      guard let activity = current, capture.at < activity.endAt, capture.context.bundleID != Moments.ownBundleID else { continue }
-      owned.append((capture, activity))
+      guard capture.context.bundleID != Moments.ownBundleID else { continue }
+      if let activity = current, capture.at < activity.endAt {
+        owned.append((capture, activity))
+      } else {
+        // No activity holds it yet (understanding has not reached it, or never ran): it shows under "Not sorted
+        // yet" rather than not at all.
+        owned.append((capture, Self.unsorted(capture)))
+      }
     }
     var byThread: [Int64: [Item]] = [:]
     for (index, (capture, activity)) in owned.enumerated() {
@@ -100,6 +106,13 @@ public struct CanvasGrouper: Sendable {
     let first = owned.first?.capture.at ?? start
     let last = owned.last.map { min($0.activity.endAt, end) } ?? end
     return CanvasDay(threads: result, span: first...max(last, first + 60))
+  }
+
+  /// The stand-in activity of a capture no activity holds: no id and no thread, so it joins "Not sorted yet".
+  static func unsorted(_ capture: Capture) -> Activity {
+    Activity(
+      firstCaptureID: capture.id, lastCaptureID: capture.id, startAt: capture.at, endAt: capture.at + cadence, captureCount: 1,
+      isOpen: true)
   }
 
   // MARK: Naming a screenshot
@@ -247,7 +260,7 @@ public struct CanvasGrouper: Sendable {
   /// Distinct screens in order: each differs from the one before it, and a long stretch is thinned evenly.
   static func shots(_ items: [Item]) -> [CanvasShot] {
     var kept: [Item] = []
-    for item in items where !item.capture.isDuplicate && item.capture.thumbPath != nil {
+    for item in items where !item.capture.isDuplicate {
       if let last = kept.last, bits(item.capture.dHash, last.capture.dHash) < sameScreenBits { continue }
       kept.append(item)
     }
@@ -257,7 +270,7 @@ public struct CanvasGrouper: Sendable {
     return kept.map { item in
       let capture = item.capture
       return CanvasShot(
-        captureID: capture.id, activityID: item.activity.id ?? 0, at: capture.at, thumbPath: capture.thumbPath!, framePath: capture.framePath,
+        captureID: capture.id, activityID: item.activity.id ?? 0, at: capture.at, thumbPath: capture.thumbPath, framePath: capture.framePath,
         pixelWidth: capture.pixelWidth, pixelHeight: capture.pixelHeight, crop: capture.window.flatMap { $0.isWorthCropping ? $0 : nil })
     }
   }

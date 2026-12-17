@@ -49,7 +49,25 @@ extension AppDatabase {
     }
   }
 
-  /// Every local day with activities, newest first, with how much was captured and the threads that took most of it.
+  /// How many focused captures each local day holds, keyed by its local midnight. Grouped in SQL by the UTC offset of
+  /// now, then each group is placed by the calendar from its first capture, so a day changing offset still lands right.
+  public func captureDays(calendar: Calendar = .current) throws -> [Double: Int] {
+    let offset = Double(calendar.timeZone.secondsFromGMT())
+    let rows = try reader.read { db in
+      try Row.fetchAll(
+        db,
+        sql: """
+          SELECT MIN(at) AS first, COUNT(*) AS count FROM capture
+          WHERE isFocusedDisplay = 1 GROUP BY CAST((at + ?) / 86400 AS INTEGER)
+          """,
+        arguments: [offset])
+    }
+    var days: [Double: Int] = [:]
+    for row in rows { days[ThreadBinding.dayStart(row["first"], calendar: calendar), default: 0] += row["count"] as Int }
+    return days
+  }
+
+  /// Every local day with activities or captures, newest first, with how much was captured and the threads that took most of it.
   public func canvasDays(calendar: Calendar = .current, threadsPerDay: Int = 3) throws -> [CanvasDaySummary] {
     let rows = try reader.read { db in
       try Row.fetchAll(
@@ -67,6 +85,8 @@ extension AppDatabase {
       captures[start, default: 0] += count
       if let name: String = row["name"] { threads[start, default: [:]][name, default: 0] += count }
     }
+    // Days with captures but no activity yet (understanding has not run on them) are days too.
+    for (start, count) in try captureDays(calendar: calendar) where captures[start] == nil { captures[start] = count }
     return captures.keys.sorted(by: >).map { start in
       let top = (threads[start] ?? [:]).sorted { ($0.value, $1.key) > ($1.value, $0.key) }.prefix(threadsPerDay).map(\.key)
       return CanvasDaySummary(start: start, captures: captures[start] ?? 0, threads: top)

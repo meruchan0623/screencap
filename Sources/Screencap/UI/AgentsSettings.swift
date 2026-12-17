@@ -7,6 +7,7 @@ import SwiftUI
 struct AgentsSection: View {
   @Binding var access: AgentSettings
   let location: StoreLocation
+  let language: AppLanguage
   @State private var statuses: [AgentClient: AgentInstaller.Status] = [:]
   @State private var working: AgentClient?
   @State private var message: String?
@@ -17,33 +18,39 @@ struct AgentsSection: View {
   private var log: AgentAccessLog { AgentAccessLog(location: location) }
 
   var body: some View {
-    Section("Agents") {
-      Toggle("Let agents read my history", isOn: $access.isEnabled)
-      Toggle("Include screenshots", isOn: $access.includesScreenshots)
+    Section(L10n.text("Agents", language: language)) {
+      Toggle(L10n.text("Let agents read my history", language: language), isOn: $access.isEnabled)
+      Toggle(L10n.text("Include screenshots", language: language), isOn: $access.includesScreenshots)
+        .disabled(!access.isEnabled)
+      Toggle(L10n.text("Let agents pause capture", language: language), isOn: $access.allowsCaptureControl)
         .disabled(!access.isEnabled)
       Text(
-        "Connected agents, such as Claude Code or Cursor, can search what was on your screen and read your days and threads when you ask them something. They send what they read to their own AI provider, and they cannot change anything in Screencap."
+        L10n.text("Connected agents, such as Claude Code or Cursor, can search what was on your screen and read your days and threads when you ask them something. They send what they read to their own AI provider, and they cannot change anything in Screencap.", language: language)
       )
       .font(.caption).foregroundStyle(.secondary)
+      if access.allowsCaptureControl {
+        Text(L10n.text("Agents can pause Screencap for up to a day when you ask them, and resume a pause they set. They can never end a pause you set yourself.", language: language))
+          .font(.caption).foregroundStyle(.secondary)
+      }
       ForEach(AgentClient.allCases) { client in row(client) }
-      LabeledContent("Claude Code by hand") {
+      LabeledContent(L10n.text("Claude Code by hand", language: language)) {
         HStack {
           Text(installer.claudeCodeCommand)
             .font(.caption.monospaced()).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-          Button(copied ? "Copied" : "Copy") {
+          Button(L10n.text(copied ? "Copied" : "Copy", language: language)) {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(installer.claudeCodeCommand, forType: .string)
             copied = true
           }
         }
       }
-      if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
+      if let message { Text(L10n.text(message, language: language)).font(.caption).foregroundStyle(.secondary) }
       if !reads.isEmpty {
         VStack(alignment: .leading, spacing: 4) {
           HStack {
-            Text("Recent reads").font(.caption.weight(.semibold))
+            Text(L10n.text("Recent reads", language: language)).font(.caption.weight(.semibold))
             Spacer()
-            Button("Clear") {
+            Button(L10n.text("Clear", language: language)) {
               log.clear()
               reads = []
             }
@@ -73,8 +80,8 @@ struct AgentsSection: View {
     let status = statuses[client]
     LabeledContent(client.name) {
       HStack {
-        Text(Self.label(status)).font(.caption).foregroundStyle(.secondary)
-        Button(working == client ? "Working…" : status == .connected ? "Disconnect" : "Connect") { toggle(client, connected: status == .connected) }
+        Text(L10n.text(Self.label(status), language: language)).font(.caption).foregroundStyle(.secondary)
+        Button(L10n.text(working == client ? "Working…" : status == .connected ? "Disconnect" : "Connect", language: language)) { toggle(client, connected: status == .connected) }
           .disabled(working != nil || status == nil || status == .missing)
       }
     }

@@ -209,12 +209,12 @@ final class ResumePaletteController: NSObject, NSWindowDelegate {
         shortcut.took(wanted)
       } else {
         let fallback = registerDefault()
-        shortcut.took(fallback, problem: "Another app holds \(wanted.name), so the palette opens with \(fallback.name).")
+        shortcut.took(fallback, problem: L10n.format("Another app holds %@, so the palette opens with %@.", wanted.name, fallback.name))
       }
       return
     }
     let got = registerDefault()
-    shortcut.took(got, problem: got == .optionSpace ? nil : "Another app holds ⌥Space, so the palette opens with \(got.name).")
+    shortcut.took(got, problem: got == .optionSpace ? nil : L10n.format("Another app holds ⌥Space, so the palette opens with %@.", got.name))
   }
 
   /// Lets go of the shortcut while Settings records a new one, so pressing the old one is recorded rather than

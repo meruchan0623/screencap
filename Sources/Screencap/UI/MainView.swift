@@ -51,7 +51,7 @@ struct MainView: View {
       dayNav
     } else if let id = model.openThreadID {
       HStack(spacing: 8) {
-        RoundIconButton(systemName: "chevron.left", size: 24) { closeThread() }.help("All threads")
+        RoundIconButton(systemName: "chevron.left", size: 24) { closeThread() }.help(L10n.text("All threads"))
         if model.titleScrolledAway {
           ThreadMark(model: model, threadID: id, size: 18)
           Text(model.threadName(id)).font(.ui(13, .medium)).foregroundStyle(Theme.ink2).lineLimit(1)
@@ -72,15 +72,15 @@ struct MainView: View {
   /// leaves a thread's page.
   var shortcuts: some View {
     Group {
-      Button("Day") { show(.day) }.keyboardShortcut("1", modifiers: .command)
-      Button("Timeline") { show(.timeline) }.keyboardShortcut("2", modifiers: .command)
-      Button("Canvas") { show(.canvas) }.keyboardShortcut("3", modifiers: .command)
-      Button("Threads") { show(.threads) }.keyboardShortcut("4", modifiers: .command)
-      Button("Previous day") { model.shiftDay(-1) }.keyboardShortcut("[", modifiers: .command)
+      Button(L10n.text("Day")) { show(.day) }.keyboardShortcut("1", modifiers: .command)
+      Button(L10n.text("Timeline")) { show(.timeline) }.keyboardShortcut("2", modifiers: .command)
+      Button(L10n.text("Canvas")) { show(.canvas) }.keyboardShortcut("3", modifiers: .command)
+      Button(L10n.text("Threads")) { show(.threads) }.keyboardShortcut("4", modifiers: .command)
+      Button(L10n.text("Previous day")) { model.shiftDay(-1) }.keyboardShortcut("[", modifiers: .command)
         .disabled(model.section == .threads || (!model.query.isEmpty && model.section != .canvas))
-      Button("Next day") { model.shiftDay(1) }.keyboardShortcut("]", modifiers: .command)
+      Button(L10n.text("Next day")) { model.shiftDay(1) }.keyboardShortcut("]", modifiers: .command)
         .disabled(model.section == .threads || (!model.query.isEmpty && model.section != .canvas) || model.isToday)
-      Button("Back") {
+      Button(L10n.text("Back")) {
         if model.section == .canvas, model.canvas.opened != nil {
           model.canvas.opened = nil
         } else if !model.query.isEmpty {
@@ -110,12 +110,12 @@ struct MainView: View {
   /// bar beside the window buttons.
   var dayNav: some View {
     HStack(spacing: 4) {
-      RoundIconButton(systemName: "chevron.left", size: 24) { model.shiftDay(-1) }.help("Previous day  ⌘[")
+      RoundIconButton(systemName: "chevron.left", size: 24) { model.shiftDay(-1) }.help(L10n.text("Previous day  ⌘["))
       Button {
         pickingDay.toggle()
       } label: {
         HStack(spacing: 5) {
-          Text(model.day.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day()))
+          Text(model.day.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().locale(L10n.locale)))
             .font(.ui(13, .medium)).foregroundStyle(Theme.ink2)
           Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.ink5)
         }
@@ -124,7 +124,7 @@ struct MainView: View {
         .contentShape(Capsule())
       }
       .buttonStyle(.plain)
-      .help("Pick a day  ⌘D")
+      .help(L10n.text("Pick a day  ⌘D"))
       .keyboardShortcut("d", modifiers: .command)
       .popover(isPresented: $pickingDay, arrowEdge: .bottom) {
         DayPicker(model: model) { day in
@@ -132,7 +132,7 @@ struct MainView: View {
           pickingDay = false
         }
       }
-      RoundIconButton(systemName: "chevron.right", size: 24) { model.shiftDay(1) }.help("Next day  ⌘]")
+      RoundIconButton(systemName: "chevron.right", size: 24) { model.shiftDay(1) }.help(L10n.text("Next day  ⌘]"))
         .disabled(model.isToday)
     }
   }
@@ -140,7 +140,7 @@ struct MainView: View {
   var searchBox: some View {
     HStack(spacing: 8) {
       Image(systemName: "magnifyingglass").font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.ink4)
-      TextField(model.section == .canvas ? "Find on this day" : "Search everything you have seen", text: $model.query)
+      TextField(model.section == .canvas ? L10n.text("Find on this day") : L10n.text("Search everything you have seen"), text: $model.query)
         .textFieldStyle(.plain).font(.ui(13.5)).foregroundStyle(Theme.ink)
         .focused($searchFocused)
         .onSubmit { model.section == .canvas ? model.canvas.view?.showNextFound() : try? model.runSearch() }
@@ -152,8 +152,8 @@ struct MainView: View {
         Text("⌘F").font(.mono(10.5, .semibold)).foregroundStyle(Theme.ink6)
       } else {
         if model.section == .canvas {
-          Button("All days") { searchAllDays() }.buttonStyle(.plain).font(.ui(12, .medium)).foregroundStyle(Theme.ink4)
-            .help("Search everything you have seen")
+          Button(L10n.text("All days")) { searchAllDays() }.buttonStyle(.plain).font(.ui(12, .medium)).foregroundStyle(Theme.ink4)
+            .help(L10n.text("Search everything you have seen"))
         }
         Button {
           model.query = ""
@@ -177,7 +177,7 @@ struct MainView: View {
   var sectionToggle: some View {
     HStack(spacing: 0) {
       ForEach(MainSection.allCases, id: \.self) { section in
-        Text(section.rawValue)
+        Text(section.title)
           .font(.ui(12.5, .medium))
           .foregroundStyle(segmentSection == section ? Theme.onInk : Theme.ink3)
           .padding(.horizontal, 13).frame(height: 26)

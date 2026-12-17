@@ -13,7 +13,23 @@ struct CanvasPage: View {
   var body: some View {
     ZStack(alignment: .bottomTrailing) {
       CanvasSurface(model: model, canvas: canvas)
-      if canvas.day?.threads.isEmpty == true { empty.frame(maxWidth: .infinity, maxHeight: .infinity).allowsHitTesting(false) }
+      if let failure = canvas.failure {
+        VStack(spacing: 6) {
+          Image(systemName: "exclamationmark.triangle").font(.system(size: 20)).foregroundStyle(Theme.ink5)
+          Text(L10n.text("This day could not be read")).font(.ui(14, .medium)).foregroundStyle(Theme.ink3)
+          Text(failure).font(.ui(12.5)).foregroundStyle(Theme.ink5).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: 420).frame(maxWidth: .infinity, maxHeight: .infinity).allowsHitTesting(false)
+      } else if canvas.day == nil {
+        ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity).allowsHitTesting(false)
+      }
+      if canvas.failure == nil, canvas.day?.threads.isEmpty == true {
+        empty.frame(maxWidth: .infinity, maxHeight: .infinity).allowsHitTesting(false)
+      }
+      if canvas.opened == nil, canvas.day?.threads.isEmpty == false, model.timeline.items.isEmpty, !model.keptCaptures.isEmpty {
+        unsortedBanner.padding(.top, 14).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).allowsHitTesting(false)
+          .transition(.opacity)
+      }
       if canvas.opened == nil { tools.padding(16).transition(.opacity) }
       if let opened = canvas.opened {
         CanvasViewer(model: model, opened: opened).transition(.opacity)
@@ -26,24 +42,38 @@ struct CanvasPage: View {
   }
 
   @ViewBuilder var empty: some View {
-    Text(
-      !model.keptCaptures.isEmpty ? model.unsortedNote : model.isToday ? "Nothing captured yet today." : "Nothing was captured on this day."
-    )
-    .font(.ui(13.5)).foregroundStyle(Theme.ink6)
+    if model.keptCaptures.isEmpty {
+      EmptyDayNote(model: model, compact: true).frame(maxWidth: 360)
+    } else {
+      Text(model.unsortedNote).font(.ui(13.5)).foregroundStyle(Theme.ink5)
+    }
+  }
+
+  /// Over a day whose captures are not sorted yet: why the canvas shows them by app and site.
+  var unsortedBanner: some View {
+    HStack(spacing: 8) {
+      Image(systemName: "hourglass").font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.ink4)
+      Text(model.unsortedNote).font(.ui(12, .medium)).foregroundStyle(Theme.ink2)
+      Text(L10n.text("Shown by app and site until then.")).font(.ui(12)).foregroundStyle(Theme.ink4)
+    }
+    .lineLimit(1)
+    .padding(.horizontal, 14).frame(height: 32)
+    .background { if drawnOffscreen { Capsule().fill(Theme.page.opacity(0.94)).overlay(Capsule().strokeBorder(Theme.hairline)) } }
+    .glassEffect(.regular, in: .capsule)
   }
 
   /// Earlier days, and the zoom.
   var tools: some View {
     HStack(spacing: 0) {
       CanvasToolButton(systemName: "clock.arrow.circlepath", isOn: canvas.isStacked) { canvas.setStacked(!canvas.isStacked) }
-        .help("Earlier days  T")
+        .help(L10n.text("Earlier days  T"))
       Rectangle().fill(Theme.hairline).frame(width: 1, height: 16).padding(.horizontal, 3)
-      CanvasToolButton(systemName: "minus") { canvas.view?.zoom(by: 1 / 1.5) }.help("Zoom out  −")
+      CanvasToolButton(systemName: "minus") { canvas.view?.zoom(by: 1 / 1.5) }.help(L10n.text("Zoom out  −"))
       Button { canvas.view?.showWholeDay() } label: {
         Text("\(canvas.zoomPercent)%").font(.mono(11)).foregroundStyle(Theme.ink2).frame(width: 46, height: 30).contentShape(Rectangle())
       }
-      .buttonStyle(.plain).help("Whole day  0")
-      CanvasToolButton(systemName: "plus") { canvas.view?.zoom(by: 1.5) }.help("Zoom in  +")
+      .buttonStyle(.plain).help(L10n.text("Whole day  0"))
+      CanvasToolButton(systemName: "plus") { canvas.view?.zoom(by: 1.5) }.help(L10n.text("Zoom in  +"))
     }
     .padding(3)
     .background { if drawnOffscreen { Capsule().fill(Theme.page.opacity(0.94)).overlay(Capsule().strokeBorder(Theme.hairline)) } }
@@ -138,15 +168,37 @@ final class CanvasContainer: NSView {
 struct CanvasViewer: View {
   @Bindable var model: AppModel
   let opened: CanvasModel.Opened
+  @State private var showText = false
   static let top: CGFloat = 56, bottom: CGFloat = 96
 
   var canvas: CanvasModel { model.canvas }
   var thing: CanvasThing { opened.thing }
+  var hasFrame: Bool { opened.shot.framePath != nil }
 
   var body: some View {
     VStack(spacing: 0) {
       bar
-      Spacer(minLength: 0).allowsHitTesting(false)
+      if !hasFrame {
+        OCRTextHero(
+          database: model.database,
+          captureID: opened.shot.captureID,
+          title: thing.title,
+          subtitle: thing.place
+        )
+        .padding(.horizontal, 40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else if showText {
+        HStack(spacing: 0) {
+          Spacer(minLength: 0).allowsHitTesting(false)
+          OCRTextDrawer(database: model.database, captureID: opened.shot.captureID)
+            .padding(.trailing, 20)
+            .padding(.vertical, 12)
+            .transition(.move(edge: .trailing).combined(with: .opacity))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else {
+        Spacer(minLength: 0).allowsHitTesting(false)
+      }
       film
     }
   }
@@ -159,8 +211,20 @@ struct CanvasViewer: View {
       Text(thing.title).font(.ui(13, .medium)).foregroundStyle(Theme.ink).lineLimit(1).layoutPriority(1)
       Text([thing.place, opened.thread.name].filter { !$0.isEmpty }.joined(separator: "  ·  ")).font(.ui(13)).foregroundStyle(Theme.ink4).lineLimit(1)
       Spacer(minLength: 16)
-      Button("Show in Day") { model.showInDay(opened.shot) }.buttonStyle(PillStyle())
-      RoundIconButton(systemName: "xmark", size: 28) { canvas.opened = nil }.help("Close  Esc")
+      if hasFrame {
+        Button {
+          withAnimation(Theme.easeOut) { showText.toggle() }
+        } label: {
+          HStack(spacing: 5) {
+            Image(systemName: "text.alignleft").font(.system(size: 11, weight: .medium))
+            Text(L10n.text("Text"))
+          }
+        }
+        .buttonStyle(PillStyle(prominent: showText, height: 28))
+        .help(L10n.text("Toggle screen text"))
+      }
+      Button(L10n.text("Show in Day")) { model.showInDay(opened.shot) }.buttonStyle(PillStyle())
+      RoundIconButton(systemName: "xmark", size: 28) { canvas.opened = nil }.help(L10n.text("Close  Esc"))
     }
     .padding(.horizontal, 20).frame(height: Self.top)
   }
@@ -182,7 +246,7 @@ struct CanvasViewer: View {
             HStack(spacing: 0) {
               ForEach(0..<cells, id: \.self) { cell in
                 let shot = thing.shots[cell * thing.shots.count / cells]
-                FilmCell(url: model.location.url(shot.thumbPath), crop: shot.crop).frame(width: width, height: 44).clipped()
+                FilmCell(url: shot.thumbPath.map(model.location.url), crop: shot.crop, at: shot.at).frame(width: width, height: 44).clipped()
               }
             }
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -200,7 +264,7 @@ struct CanvasViewer: View {
       }
       HStack(spacing: 10) {
         Text(clockText(opened.shot.at)).foregroundStyle(Theme.ink3)
-        if thing.shots.count > 1 { Text("\(opened.index + 1) of \(thing.shots.count)").foregroundStyle(Theme.ink5) }
+        if thing.shots.count > 1 { Text(L10n.format("%ld of %ld", opened.index + 1, thing.shots.count)).foregroundStyle(Theme.ink5) }
         Text(canvasDuration(thing.seconds)).foregroundStyle(Theme.ink5)
       }
       .font(.mono(11.5))
@@ -210,14 +274,27 @@ struct CanvasViewer: View {
 }
 
 private struct FilmCell: View {
-  let url: URL
+  let url: URL?
   let crop: ScreenRect?
+  let at: Double
   @State private var image: NSImage?
 
   var body: some View {
     Rectangle().fill(Theme.wash)
-      .overlay { if let image { Image(nsImage: image).resizable().aspectRatio(contentMode: .fill) } }
+      .overlay {
+        if let image {
+          Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
+        } else if url == nil {
+          Text(clockText(at)).font(.mono(10)).foregroundStyle(Theme.ink4)
+        }
+      }
       .clipped()
-      .task(id: url) { image = await ImageLoader.shared.load(url, maxPixels: 160, crop: crop) }
+      .task(id: url) {
+        guard let url else {
+          image = nil
+          return
+        }
+        image = await ImageLoader.shared.load(url, maxPixels: 160, crop: crop)
+      }
   }
 }

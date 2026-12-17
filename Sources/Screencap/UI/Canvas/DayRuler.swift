@@ -85,7 +85,7 @@ final class DayRuler: NSView {
     let to = min(back(last.start), Int((position + middle / spacing).rounded(.up)))
     guard from <= to else { return }
     let mine = middle + (position - Double(here)) * spacing
-    text(here == 0 ? "Today" : shown.formatted(.dateTime.day().month(.abbreviated)), .systemFont(ofSize: 11.5, weight: .semibold), ink, at: mine, x: base + 7)
+    text(here == 0 ? L10n.text("Today") : shown.formatted(.dateTime.day().month(.abbreviated).locale(L10n.locale)), .systemFont(ofSize: 11.5, weight: .semibold), ink, at: mine, x: base + 7)
     var lastLabel = -100.0
     for day in from...to {
       let y = middle + (position - Double(day)) * spacing
@@ -103,7 +103,7 @@ final class DayRuler: NSView {
       path.stroke()
       guard let date = Calendar.current.date(byAdding: .day, value: -day, to: Calendar.current.startOfDay(for: model.today())) else { continue }
       let parts = Calendar.current.dateComponents([.day, .weekday], from: date)
-      let label = day == 0 ? "Today" : parts.day == 1 ? date.formatted(.dateTime.month(.abbreviated)) : parts.weekday == 2 ? "\(parts.day!)" : ""
+      let label = day == 0 ? L10n.text("Today") : parts.day == 1 ? date.formatted(.dateTime.month(.abbreviated).locale(L10n.locale)) : parts.weekday == 2 ? "\(parts.day!)" : ""
       guard !label.isEmpty, abs(y - lastLabel) > 16, abs(y - mine) > 15 else { continue }
       text(label, .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium), ink.withAlphaComponent(label.count > 2 ? 0.85 : 0.5), at: y, x: base + 9)
       lastLabel = y

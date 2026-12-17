@@ -30,10 +30,10 @@ struct ParallelTimeline: View {
     var visible: CGRect = .zero
   }
 
-  static let runGap: Double = 40 * 60
-  static let breakGap: Double = 25 * 60
-  static let foldedBreak: CGFloat = 34
-  static let gutter: CGFloat = 58
+  nonisolated static let runGap: Double = 40 * 60
+  nonisolated static let breakGap: Double = 25 * 60
+  nonisolated static let foldedBreak: CGFloat = 34
+  nonisolated static let gutter: CGFloat = 58
   static let minColumnWidth: CGFloat = 120
 
   var body: some View {
@@ -99,7 +99,7 @@ struct ParallelTimeline: View {
         Path(roundedRect: CGRect(x: graph.minX - 6, y: fold.y + 7, width: graph.width + 6, height: Self.foldedBreak - 14), cornerRadius: 7),
         with: .color(Theme.wash))
       context.draw(
-        Text("Away \(durationText(fold.minutes))").font(.ui(11)).foregroundStyle(Theme.ink5),
+        Text(L10n.format("Away %@", durationText(fold.minutes))).font(.ui(11)).foregroundStyle(Theme.ink5),
         at: CGPoint(x: 4, y: fold.y + Self.foldedBreak / 2), anchor: .leading)
     }
     let barWidth = max(24, layout.columnWidth - 16)
@@ -346,7 +346,7 @@ extension ParallelTimeline {
         } else {
           Image(systemName: "square.stack").font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.ink5).frame(height: 22)
         }
-        Text(column.threadID.map { model.threadName($0) } ?? "Everything else")
+        Text(column.threadID.map { model.threadName($0) } ?? L10n.text("Everything else"))
           .font(.ui(12, .medium)).foregroundStyle(Theme.ink2).lineLimit(2).multilineTextAlignment(.center)
         Text(durationText(column.minutes)).font(.mono(11)).foregroundStyle(Theme.ink5)
       }

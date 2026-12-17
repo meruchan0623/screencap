@@ -21,6 +21,8 @@ final class CanvasModel {
   /// Every day with activities, newest first.
   private(set) var days: [CanvasDaySummary] = []
   var opened: Opened?
+  /// Why the shown day could not be read, until a read succeeds.
+  private(set) var failure: String?
   /// Earlier days stand behind this one, with the ruler beside them.
   private(set) var isStacked = false
   /// What to find on the day; what does not match steps back.
@@ -31,12 +33,14 @@ final class CanvasModel {
   @ObservationIgnored var today: () -> Date = { Date() }
   /// Goes to another day, as the title bar does.
   @ObservationIgnored var go: (Date) -> Void = { _ in }
+  let database: AppDatabase
   @ObservationIgnored private let loader: CanvasLoader
   @ObservationIgnored private var cache: [Date: CanvasDay] = [:]
   @ObservationIgnored private var wanted = Date.distantPast
   @ObservationIgnored private var loading: Task<Void, Never>?
 
   init(database: AppDatabase, location: StoreLocation) {
+    self.database = database
     loader = CanvasLoader(database: database, location: location)
   }
 
@@ -46,6 +50,7 @@ final class CanvasModel {
   func show(_ date: Date) {
     let start = Calendar.current.startOfDay(for: date)
     if start != dayStart { opened = nil }
+    if start != wanted { failure = nil }
     wanted = start
     if let known = cache[start] { set(known, start) }
     loading?.cancel()
@@ -66,9 +71,14 @@ final class CanvasModel {
       let day = try await loader.day(from: start, to: end)
       if cache.count > 40 { cache = cache.filter { abs($0.key.timeIntervalSince(wanted)) < 8 * 86_400 } }
       cache[start] = day
-      if start == wanted { set(day, start) }
+      if start == wanted {
+        failure = nil
+        set(day, start)
+      }
+    } catch is CancellationError {
     } catch {
       Log.ui.error("canvas failed: \(String(describing: error), privacy: .public)")
+      if start == wanted, cache[start] == nil { failure = error.localizedDescription }
     }
   }
 

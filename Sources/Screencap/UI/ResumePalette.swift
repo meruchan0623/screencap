@@ -34,15 +34,16 @@ struct ResumeRow: Identifiable, Sendable {
   var summary: String {
     var counts: [ThingKind: Int] = [:]
     for score in scores { counts[score.thing.kind, default: 0] += 1 }
-    let names: [(ThingKind, String, String)] = [
-      (.session, "session", "sessions"), (.tab, "tab", "tabs"), (.window, "window", "windows"),
-      (.app, "app", "apps"),
+    let chinese = L10n.isChinese(L10n.language)
+    let names: [(ThingKind, String, String, String)] = [
+      (.session, "session", "sessions", "个会话"), (.tab, "tab", "tabs", "个标签页"), (.window, "window", "windows", "个窗口"),
+      (.app, "app", "apps", "个应用"),
     ]
-    let parts = names.compactMap { kind, one, many -> String? in
+    let parts = names.compactMap { kind, one, many, zh -> String? in
       guard let count = counts[kind], count > 0 else { return nil }
-      return "\(count) \(count == 1 ? one : many)"
+      return chinese ? "\(count) \(zh)" : "\(count) \(count == 1 ? one : many)"
     }
-    return parts.isEmpty ? "nothing bound yet" : parts.joined(separator: " · ")
+    return parts.isEmpty ? L10n.text("nothing bound yet") : parts.joined(separator: " · ")
   }
 }
 
@@ -59,7 +60,7 @@ enum ResumeScrollID: Hashable {
 @MainActor
 @Observable
 final class ResumeModel {
-  private let database: AppDatabase
+  let database: AppDatabase
   private let location: StoreLocation
   private let corrections: Corrections?
   private let sessionCache: URL
@@ -156,7 +157,7 @@ final class ResumeModel {
         guard !plan.isEmpty else { continue }
         rows.append(
           ResumeRow(
-            id: id, name: thread.name.isEmpty ? "Unnamed thread" : thread.name,
+            id: id, name: thread.name.isEmpty ? L10n.text("Unnamed thread") : thread.name,
             leftOff: Self.leftOff(latest[id]?.text, besides: thread.name), lastSeenAt: max(thread.lastSeenAt, latest[id]?.at ?? 0, recent[id] ?? 0),
             scores: plan, preview: frames[id]))
       }
@@ -171,7 +172,7 @@ final class ResumeModel {
       selection = min(selection, max(0, shown.count - 1))
     } catch {
       rows = []
-      note = "Could not read your history: \(error.localizedDescription)"
+      note = L10n.format("Could not read your history: %@", error.localizedDescription)
     }
   }
 
@@ -305,9 +306,9 @@ final class ResumeModel {
       let left = rows.first { $0.id == row.id }?.scores.count ?? 0
       if left == 0 { peeking = nil }
       peekSelection = min(peekSelection, max(0, left - 1))
-      note = "Dropped \(label) · ⌘Z puts it back"
+      note = L10n.format("Dropped %@ · ⌘Z puts it back", label)
     } catch {
-      note = "Could not drop it: \(error.localizedDescription)"
+      note = L10n.format("Could not drop it: %@", error.localizedDescription)
     }
   }
 
@@ -318,9 +319,9 @@ final class ResumeModel {
       try database.include(thingID: dropped.thingID, inThread: dropped.threadID)
       lastDropped = nil
       reload()
-      note = "Put \(dropped.label) back"
+      note = L10n.format("Put %@ back", dropped.label)
     } catch {
-      note = "Could not put it back: \(error.localizedDescription)"
+      note = L10n.format("Could not put it back: %@", error.localizedDescription)
     }
   }
 
@@ -328,17 +329,17 @@ final class ResumeModel {
   func splitChosen() async {
     guard let row = chosen, splitCandidates.contains(row.id), !splitting else { return }
     guard let corrections else {
-      note = "Splitting needs the models, which are not set up"
+      note = L10n.text("Splitting needs the models, which are not set up")
       return
     }
     splitting = true
-    note = "Splitting \(row.name)…"
+    note = L10n.format("Splitting %@…", row.name)
     defer { splitting = false }
     do {
       let readers = ThingReaders.standard(sessions: ClaudeSessionIndex.build(cache: sessionCache))
       guard let candidate = try ThreadSplits.candidate(for: row.id, in: database, readers: readers) else {
         splitCandidates.remove(row.id)
-        note = "It no longer looks like two pieces of work"
+        note = L10n.text("It no longer looks like two pieces of work")
         return
       }
       try await corrections.split(candidate)
@@ -346,9 +347,9 @@ final class ResumeModel {
       try BindingBuilder().rebuild(in: database, readers: readers)
       splitCandidates.remove(row.id)
       reload()
-      note = "Split \(candidate.groups[1].activityIDs.count) activities into a thread of their own"
+      note = L10n.format("Split %ld activities into a thread of their own", candidate.groups[1].activityIDs.count)
     } catch {
-      note = "Could not split it: \(error.localizedDescription)"
+      note = L10n.format("Could not split it: %@", error.localizedDescription)
     }
   }
 
@@ -456,7 +457,7 @@ struct ResumePalette: View {
     HStack(spacing: 11) {
       Image(systemName: "arrow.uturn.backward")
         .font(.ui(13, .medium)).foregroundStyle(Theme.ink5).frame(width: 20)
-      TextField("Jump to a thread", text: $model.query)
+      TextField(L10n.text("Jump to a thread"), text: $model.query)
         .textFieldStyle(.plain)
         .font(.ui(16))
         .focused($fieldFocused)
@@ -503,10 +504,10 @@ struct ResumePalette: View {
 
   private var empty: some View {
     VStack(alignment: .leading, spacing: 4) {
-      Text(model.rows.isEmpty ? "No threads to go back to yet" : "No thread by that name")
+      Text(L10n.text(model.rows.isEmpty ? "No threads to go back to yet" : "No thread by that name"))
         .font(.ui(13, .medium)).foregroundStyle(Theme.ink3)
       if model.rows.isEmpty {
-        Text("They appear here after you have worked in something for a few minutes.")
+        Text(L10n.text("They appear here after you have worked in something for a few minutes."))
           .font(.ui(12)).foregroundStyle(Theme.ink5).fixedSize(horizontal: false, vertical: true)
       }
     }
@@ -535,7 +536,7 @@ struct ResumePalette: View {
 
   private func hint(_ label: String, _ key: String) -> some View {
     HStack(spacing: 5) {
-      Text(label).font(.ui(11.5)).foregroundStyle(Theme.ink4)
+      Text(L10n.text(label)).font(.ui(11.5)).foregroundStyle(Theme.ink4)
       Key(key, small: true)
     }
     .padding(.trailing, 14)
@@ -574,6 +575,10 @@ private struct ResumePreview: View {
         crop: capture.window.flatMap { $0.isWorthCropping ? $0 : nil })
         .frame(maxWidth: .infinity)
         .frame(height: Self.screenHeight)
+    } else if let capture = row.preview {
+      OCRTextCard(database: model.database, capture: capture, limit: 600, cornerRadius: 10, compact: false)
+        .frame(maxWidth: .infinity)
+        .frame(height: Self.screenHeight)
     } else {
       // No frame was kept of this one (it may have been deleted, or never captured): its place stands in.
       RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.wash)
@@ -601,16 +606,20 @@ private struct ResumePreview: View {
         ForEach(Array(row.distinctPlaces.prefix(5).enumerated()), id: \.offset) { _, place in
           PlaceIcon(icons: model.icons, place: place.place, app: place.app, size: 14).frame(width: 14, height: 14)
         }
-        Text("Brings back " + row.summary).font(.ui(11.5)).foregroundStyle(Theme.ink4).lineLimit(1)
+        Text(L10n.format("Brings back %@", row.summary)).font(.ui(11.5)).foregroundStyle(Theme.ink4).lineLimit(1)
       }
       .padding(.top, 4)
+      if let capture = row.preview, model.frameURL(capture) != nil {
+        OCRPreviewText(database: model.database, captureID: capture.id, limit: 120, lineLimit: 1, font: .ui(11.5))
+          .padding(.top, 2)
+      }
     }
   }
 
   func places(of row: ResumeRow) -> some View {
     VStack(alignment: .leading, spacing: 2) {
       Text(row.name).font(.ui(15, .medium)).foregroundStyle(Theme.ink).lineLimit(1)
-      Text("What return brings back").font(.ui(12)).foregroundStyle(Theme.ink4).padding(.bottom, 10)
+      Text(L10n.text("What return brings back")).font(.ui(12)).foregroundStyle(Theme.ink4).padding(.bottom, 10)
       ForEach(Array(row.scores.enumerated()), id: \.element.thing.key) { index, score in
         HStack(spacing: 10) {
           PlaceIcon(
@@ -696,8 +705,18 @@ private struct Key: View {
 
 /// "15 min ago", "3 hr ago", "yesterday", or with `short` "15m", "3h", "1d" for the narrow list. Whole units
 /// counted down, so 59 minutes never reads as "60 min".
-func agoText(_ at: Double, now: Double = Date().timeIntervalSince1970, short: Bool = false) -> String {
+func agoText(
+  _ at: Double, now: Double = Date().timeIntervalSince1970, short: Bool = false, language: AppLanguage = L10n.language
+) -> String {
   let seconds = max(0, now - at)
+  if L10n.isChinese(language) {
+    if seconds < 90 { return short ? "现在" : "刚刚" }
+    if seconds < 3_600 { return short ? "\(Int(seconds / 60))分" : "\(Int(seconds / 60)) 分钟前" }
+    if seconds < 86_400 { return short ? "\(Int(seconds / 3_600))时" : "\(Int(seconds / 3_600)) 小时前" }
+    let days = Int(seconds / 86_400)
+    if short { return "\(days)天" }
+    return days <= 1 ? "昨天" : "\(days) 天前"
+  }
   if seconds < 90 { return short ? "now" : "just now" }
   if seconds < 3_600 { return short ? "\(Int(seconds / 60))m" : "\(Int(seconds / 60)) min ago" }
   if seconds < 86_400 { return short ? "\(Int(seconds / 3_600))h" : "\(Int(seconds / 3_600)) hr ago" }

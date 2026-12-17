@@ -9,6 +9,7 @@ struct Lightbox: View {
   @Bindable var model: AppModel
   let activity: Activity
   @AppStorage("lightboxWindowCut") private var windowCut = false
+  @State private var showText = false
 
   var body: some View {
     let captures = model.expandableCaptures
@@ -16,12 +17,27 @@ struct Lightbox: View {
     VStack(spacing: 0) {
       if captures.indices.contains(index) {
         let capture = captures[index]
+        let frameURL = model.frameURL(capture)
         let cut = windowCut && capture.window?.isWorthCropping == true ? capture.window : nil
-        bar(capture)
+        bar(capture, hasFrame: frameURL != nil)
         HStack(spacing: 14) {
           RoundIconButton(systemName: "chevron.left", size: 32) { model.step(-1) }.opacity(index > 0 ? 1 : 0.3).disabled(index == 0)
-          FullFrame(url: model.frameURL(capture), crop: cut, neighbours: neighbours(captures, index, cut))
+          if let frameURL {
+            FullFrame(url: frameURL, crop: cut, neighbours: neighbours(captures, index, cut))
+              .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if showText {
+              OCRTextDrawer(database: model.database, captureID: capture.id)
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+          } else {
+            OCRTextHero(
+              database: model.database,
+              captureID: capture.id,
+              title: capture.context.windowTitle,
+              subtitle: capture.context.appName
+            )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+          }
           RoundIconButton(systemName: "chevron.right", size: 32) { model.step(1) }
             .opacity(index < captures.count - 1 ? 1 : 0.3).disabled(index == captures.count - 1)
         }
@@ -33,17 +49,29 @@ struct Lightbox: View {
     .contentShape(Rectangle())
   }
 
-  func bar(_ capture: Capture) -> some View {
+  func bar(_ capture: Capture, hasFrame: Bool) -> some View {
     HStack(spacing: 10) {
       ThreadMark(model: model, threadID: activity.threadID, size: 22)
       Text(model.threadName(of: activity)).font(.ui(13, .medium)).foregroundStyle(Theme.ink2).lineLimit(1).layoutPriority(1)
       Text(activity.label).font(.ui(13)).foregroundStyle(Theme.ink4).lineLimit(1)
       Spacer(minLength: 16)
-      if capture.window?.isWorthCropping == true { cutToggle }
+      if hasFrame {
+        Button {
+          withAnimation(Theme.easeOut) { showText.toggle() }
+        } label: {
+          HStack(spacing: 5) {
+            Image(systemName: "text.alignleft").font(.system(size: 11, weight: .medium))
+            Text(L10n.text("Text"))
+          }
+        }
+        .buttonStyle(PillStyle(prominent: showText, height: 28))
+        .help(L10n.text("Toggle screen text"))
+        if capture.window?.isWorthCropping == true { cutToggle }
+      }
       Text(clockText(capture.at)).font(.mono(12)).foregroundStyle(Theme.ink4)
       // Closing is immediate, by click as by key: a fading full-window picture over a changing inspector stuttered.
       RoundIconButton(systemName: "xmark", size: 28) { model.collapse() }
-      .help("Close  Esc")
+      .help(L10n.text("Close  Esc"))
     }
     .padding(.horizontal, 20).frame(height: 56)
   }
@@ -51,7 +79,7 @@ struct Lightbox: View {
   var cutToggle: some View {
     HStack(spacing: 0) {
       ForEach([true, false], id: \.self) { window in
-        Text(window ? "Window" : "Screen").font(.ui(12, .medium))
+        Text(L10n.text(window ? "Window" : "Screen")).font(.ui(12, .medium))
           .foregroundStyle(windowCut == window ? Theme.onInk : Theme.ink3)
           .padding(.horizontal, 11).frame(height: 24)
           .background { if windowCut == window { Capsule().fill(Theme.ink) } }
@@ -68,12 +96,19 @@ struct Lightbox: View {
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 6) {
           ForEach(Array(captures.enumerated()), id: \.element.id) { i, capture in
-            Screenshot(url: model.thumbURL(capture), maxPixels: 200, cornerRadius: 6)
-              .frame(width: 60, height: 38)
-              .opacity(i == index ? 1 : 0.5)
-              .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(i == index ? Theme.ink : .clear, lineWidth: 1.5))
-              .id(capture.id)
-              .onTapGesture { model.expandedCaptureID = capture.id }
+            Group {
+              if let thumb = model.thumbURL(capture) {
+                Screenshot(url: thumb, maxPixels: 200, cornerRadius: 6)
+              } else {
+                RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.wash)
+                  .overlay(Text(clockText(capture.at)).font(.mono(10)).foregroundStyle(Theme.ink4))
+              }
+            }
+            .frame(width: 60, height: 38)
+            .opacity(i == index ? 1 : 0.5)
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(i == index ? Theme.ink : .clear, lineWidth: 1.5))
+            .id(capture.id)
+            .onTapGesture { model.expandedCaptureID = capture.id }
           }
         }
         .padding(.horizontal, 20)

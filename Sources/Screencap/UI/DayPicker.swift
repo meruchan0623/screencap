@@ -20,7 +20,7 @@ struct DayPicker: View {
     let peak = max(minutes.values.max() ?? 1, 60)
     VStack(spacing: 10) {
       HStack {
-        Text(month.formatted(.dateTime.month(.wide).year())).font(.ui(13.5, .medium)).foregroundStyle(Theme.ink)
+        Text(month.formatted(.dateTime.month(.wide).year().locale(L10n.locale))).font(.ui(13.5, .medium)).foregroundStyle(Theme.ink)
         Spacer()
         RoundIconButton(systemName: "chevron.left", size: 24) { shift(-1) }
         RoundIconButton(systemName: "chevron.right", size: 24) { shift(1) }
@@ -39,9 +39,9 @@ struct DayPicker: View {
         }
       }
       HStack {
-        Button("Today") { pick(Date()) }.buttonStyle(PillStyle()).disabled(model.isToday)
+        Button(L10n.text("Today")) { pick(Date()) }.buttonStyle(PillStyle()).disabled(model.isToday)
         Spacer()
-        if let total = monthMinutes { Text("\(durationText(total)) this month").font(.mono(11)).foregroundStyle(Theme.ink5) }
+        if let total = monthMinutes { Text(L10n.format("%@ this month", durationText(total))).font(.mono(11)).foregroundStyle(Theme.ink5) }
       }
     }
     .padding(14)
@@ -82,7 +82,8 @@ struct DayPicker: View {
   }
 
   var weekdaySymbols: [String] {
-    let calendar = Calendar.current
+    var calendar = Calendar.current
+    calendar.locale = L10n.locale
     let symbols = calendar.veryShortStandaloneWeekdaySymbols
     return Array(symbols[(calendar.firstWeekday - 1)...] + symbols[..<(calendar.firstWeekday - 1)])
   }
