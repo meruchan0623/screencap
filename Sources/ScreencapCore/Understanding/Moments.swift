@@ -9,7 +9,7 @@ public enum Moments {
   /// (the most unchanged captures after it), nearest the middle on a tie.
   public static func representative(among all: [Capture]) -> Capture? {
     let usable = all.filter { $0.context.bundleID != ownBundleID }
-    let kept = usable.filter { !$0.isDuplicate && $0.framePath != nil }
+    let kept = usable.filter { !$0.isDuplicate }
     guard !kept.isEmpty else { return nil }
     let counts = Dictionary(grouping: usable, by: \.context.placeKey).mapValues(\.count)
     let main = counts.max { $0.value < $1.value }?.key

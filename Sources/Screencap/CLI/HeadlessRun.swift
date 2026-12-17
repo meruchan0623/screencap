@@ -16,13 +16,14 @@ enum HeadlessRun {
       let engine = CaptureEngine(location: location, database: database, settings: settings, ocrHelper: Helpers.ocr)
       let startedAt = Date()
       let usageAtStart = ResourceUsage.now()
-      let driver = UnderstandingDriver.makeIfConfigured(database: database, location: location, settings: settings)
+      let environment = ProcessInfo.processInfo.environment
+      let driver = UnderstandingDriver.makeIfConfigured(database: database, location: location, settings: settings, environment: environment)
       engine.onEvidence = { driver?.poke() }
       engine.start()
       driver?.start()
       Self.engine = engine
       Self.understanding = driver
-      print("headless: capturing for \(minutes) min into \(location.root.path); understanding \(driver == nil ? "off (no key)" : "on")")
+      print("headless: capturing for \(minutes) min into \(location.root.path); understanding \(AnalysisEndpoint.resolve(settings.current.analysis, environment: environment, key: { AnalysisEndpoint.storedKey() }) == nil ? "on-device" : "with the configured model service")")
       Timer.scheduledTimer(withTimeInterval: minutes * 60, repeats: false) { _ in
         MainActor.assumeIsolated {
           engine.runOCR()

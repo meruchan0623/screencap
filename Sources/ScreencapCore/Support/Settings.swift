@@ -3,20 +3,27 @@ import Foundation
 /// User settings, stored in the app's defaults domain. Secrets live in the Keychain.
 public struct Settings: Sendable, Equatable, Codable {
   /// Seconds between timer captures.
-  public var captureInterval: Double = 60
+  public var captureInterval: Double = 30
   /// Remove screenshots from every model call; titles, URLs and OCR text still go.
   public var textOnlyMode = false
   /// Apps whose windows are removed from every frame and whose moments are never captured.
   public var excludedBundleIDs: [String] = []
+  /// Sites never captured, each with its subdomains (`CaptureGate.isExcludedSite`): the browser stays captured
+  /// everywhere else.
+  public var excludedDomains: [String] = []
   public var backup = BackupSettings()
   /// The app's look: the system's light or dark unless the person picks one.
   public var appearance = Appearance.system
+  /// The UI language: follows the system unless English or Simplified Chinese is chosen.
+  public var language = AppLanguage.system
   /// Site icons are fetched from each site (`https://host/favicon.ico`) when a thread first shows; off shows the
   /// browser's icon and sends nothing.
   public var fetchesSiteIcons = true
   /// What AI agents may read through `Screencap mcp`.
   public var agents = AgentSettings()
   public var resume = ResumeSettings()
+  /// The person's own model service for captions, titles and the hourly digests; off by default.
+  public var analysis = AnalysisSettings()
 
   public init() {}
 
@@ -27,11 +34,15 @@ public struct Settings: Sendable, Equatable, Codable {
     captureInterval = try c.decodeIfPresent(Double.self, forKey: .captureInterval) ?? defaults.captureInterval
     textOnlyMode = try c.decodeIfPresent(Bool.self, forKey: .textOnlyMode) ?? defaults.textOnlyMode
     excludedBundleIDs = try c.decodeIfPresent([String].self, forKey: .excludedBundleIDs) ?? defaults.excludedBundleIDs
+    excludedDomains = try c.decodeIfPresent([String].self, forKey: .excludedDomains) ?? defaults.excludedDomains
     backup = try c.decodeIfPresent(BackupSettings.self, forKey: .backup) ?? defaults.backup
     appearance = try c.decodeIfPresent(Appearance.self, forKey: .appearance) ?? defaults.appearance
+    language = try c.decodeIfPresent(AppLanguage.self, forKey: .language) ?? defaults.language
     fetchesSiteIcons = try c.decodeIfPresent(Bool.self, forKey: .fetchesSiteIcons) ?? defaults.fetchesSiteIcons
     agents = try c.decodeIfPresent(AgentSettings.self, forKey: .agents) ?? defaults.agents
     resume = try c.decodeIfPresent(ResumeSettings.self, forKey: .resume) ?? defaults.resume
+    // Unreadable model settings fall back alone, so they never cost the rest of Settings.
+    analysis = (try? c.decodeIfPresent(AnalysisSettings.self, forKey: .analysis)) ?? nil ?? defaults.analysis
   }
 
   /// Password managers are always excluded. Settings asks people to add theirs when it is missing here.
@@ -45,6 +56,19 @@ public struct Settings: Sendable, Equatable, Codable {
 
   public var allExcludedBundleIDs: Set<String> {
     Self.alwaysExcludedBundleIDs.union(excludedBundleIDs)
+  }
+
+  /// Adds a site to `excludedDomains` in its matched form; false when it is not a site or is already there.
+  @discardableResult
+  public mutating func excludeDomain(_ input: String) -> Bool {
+    guard let domain = CaptureGate.normalizedDomain(input), !excludedDomains.contains(domain) else { return false }
+    excludedDomains.append(domain)
+    return true
+  }
+
+  /// Whether `host` is left out of capture by `excludedDomains`.
+  public func isExcludedSite(_ host: String?) -> Bool {
+    CaptureGate.isExcludedSite(host: host, domains: excludedDomains)
   }
 }
 
@@ -103,6 +127,12 @@ public enum Appearance: String, Sendable, Equatable, Codable, CaseIterable {
   case system = "System"
   case light = "Light"
   case dark = "Dark"
+}
+
+public enum AppLanguage: String, Sendable, Equatable, Codable, CaseIterable {
+  case system = "System"
+  case english = "English"
+  case chineseSimplified = "zh-Hans"
 }
 
 /// Where the backup goes. The named providers build their endpoint from one value, the region or the account;

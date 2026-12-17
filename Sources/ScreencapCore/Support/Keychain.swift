@@ -6,7 +6,8 @@ public enum Keychain {
   public static let service = StoreLocation.appIdentifier
 
   public enum Account: String, Sendable {
-    case openRouterKey = "openrouter-api-key"
+    /// The key for the person's own model service (`AnalysisSettings`); may be absent for a model on this Mac.
+    case analysisKey = "analysis-api-key"
     case backupSecretKey = "backup-secret-access-key"
     /// The backup encryption key. It stays on this Mac: an iCloud Keychain item needs a keychain entitlement from a
     /// provisioning profile, which the Developer ID build lacks (`errSecMissingEntitlement`). The recovery key moves it.

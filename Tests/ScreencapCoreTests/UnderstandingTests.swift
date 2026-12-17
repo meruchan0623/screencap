@@ -462,46 +462,25 @@ struct Harness {
   }
 }
 
-/// The decision models stand in for each other in order, so one withdrawn model does not stop the sorting.
-@Suite struct DeciderFallbackTests {
-  final class Asked: @unchecked Sendable {
-    var models: [String] = []
-  }
-
-  @Test func theNextModelAnswersWhenOneHasNoEndpoint() async throws {
-    let asked = Asked()
-    let answer = try await OpenRouterDecider.firstAnswer(from: ["a", "b", "c"]) { model -> String in
-      asked.models.append(model)
-      if model == "a" { throw ModelError.http(404, #"{"error":{"message":"No endpoints found for a."}}"#) }
-      return "answer from \(model)"
-    }
-    #expect(answer == "answer from b")
-    #expect(asked.models == ["a", "b"])
-  }
-
-  @Test func whenNoModelAnswersTheFirstModelsErrorIsThrown() async {
-    do {
-      _ = try await OpenRouterDecider.firstAnswer(from: ["a", "b"]) { model -> String in
-        throw ModelError.http(model == "a" ? 404 : 503, "")
-      }
-      Issue.record("expected an error")
-    } catch let error as ModelError {
-      #expect(error.summary == "HTTP 404")
-    } catch {
-      Issue.record("unexpected \(error)")
-    }
-  }
-
-  /// Every model asked is a decision model with the same contract, and the first is the one the app is tuned on.
-  @Test func theDecidersAreOrdered() {
-    #expect(OpenRouter.decider == "perplexity/pplx-decider-v1.2")
-    #expect(OpenRouter.deciders == ["perplexity/pplx-decider-v1.2", "perplexity/pplx-decider-flash-v1.2", "openai/gpt-6-luna-decisions"])
-  }
-
-  /// The short reason keeps OpenRouter's message and drops the rest of the body.
+/// The reason a failed pass shows in Settings and the log names no part of the request.
+@Suite struct ModelErrorSummaryTests {
+  /// A JSON error body is summarised by its message alone.
   @Test func anHTTPErrorIsSummarisedByItsMessage() {
-    let body = #"{"error":{"message":"No endpoints found for perplexity/pplx-decider-v1.1-27b.","code":404},"user_id":"user_x"}"#
-    #expect(ModelError.http(404, body).summary == "HTTP 404: No endpoints found for perplexity/pplx-decider-v1.1-27b.")
+    let body = #"{"error":{"message":"The model tokenizer-mini does not exist.","code":404},"user_id":"user_x"}"#
+    #expect(ModelError.http(404, body).summary == "HTTP 404: The model tokenizer-mini does not exist.")
     #expect(ModelError.http(502, "<html>").summary == "HTTP 502")
+  }
+
+  @Test func aShortReasonIsKeptAndAMissingModelSaysSo() {
+    #expect(ModelError.http(429, "rate limited").summary == "HTTP 429: rate limited")
+    #expect(ModelError.http(0, "network error: offline").summary == "network error: offline")
+    #expect(ModelError.http(500, String(repeating: "x", count: 400)).summary == "HTTP 500")
+    #expect(ModelError.missingKey.summary == "no model configured")
+  }
+
+  /// Decision questions are answered on this Mac, so a failure recorded for them names the local model.
+  @Test func decisionsAreRecordedUnderTheLocalModel() {
+    #expect(UnderstandingModels.localModel == "local")
+    #expect(UnderstandingModels.standard(client: { nil }).decider is LocalDecider)
   }
 }

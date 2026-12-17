@@ -3,17 +3,22 @@ import ScreencapCore
 
 /// `Screencap replay --data experiments/data --store DIR --export DIR`: runs the understanding engine over the
 /// experiment's six days, one day at a time with the nightly merge between days, and writes `seg.json` and
-/// `threads.json` for the experiment's scorers. Responses are cached under the store, so a rerun is free.
+/// `threads.json` for the experiment's scorers. With `--cache DIR`, a folder outside the store, responses are cached
+/// there, so a rerun is free; without it nothing is cached. Text-only mode is honoured as in the app.
 enum ReplayCommand {
-  static func run(data: URL, location: StoreLocation, export: URL) async throws {
+  static func run(data: URL, location: StoreLocation, export: URL, cache: String? = nil) async throws {
+    let cache = try CommandLineCache.make(cache, store: location)
     let database = try location.openDatabase()
+    let settings = SettingsStore()
     let clock = TimeFormatter()
-    let client = OpenRouter(key: { OpenRouter.storedKey() }, cache: ResponseCache(directory: location.root.appendingPathComponent("response-cache")))
+    let models = UnderstandingDriver.models(
+      settings: settings, environment: ProcessInfo.processInfo.environment, cache: cache)
     var config = UnderstandingConfig.experiment
+    config.textOnly = settings.current.textOnlyMode
     config.concurrency = 12
     config.clock = clock
     let engine = UnderstandingEngine(
-      database: database, location: location, decider: OpenRouterDecider(client: client), writer: OpenRouterWriter(client: client),
+      database: database, location: location, decider: models.decider, writer: models.writer,
       config: config)
     for (day, captures) in try Replay.loadExperiment(dataDirectory: data, clock: clock) {
       try Replay.insert(captures, into: database)

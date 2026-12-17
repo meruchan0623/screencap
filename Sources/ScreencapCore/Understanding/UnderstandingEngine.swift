@@ -6,6 +6,9 @@ public struct UnderstandingConfig: Sendable {
   public var cadence: Double = 60
   /// A longer gap between two captures ends the activity (nobody was there, or capture was off).
   public var hardGap: Double = 600
+  /// A gap across which Screencap quit, relaunched or lost its permission ends the activity when longer than this:
+  /// a restart that takes a minute leaves the person's work whole, a longer one hides what they did meanwhile.
+  public var captureOffGap: Double = 180
   /// p(new) above this is a boundary. 0.45 was tuned on the experiment's two-minute days (Oct 11–12). On the app's
   /// own stream, 0.85 fit the morning it was chosen on and missed the evening's short check-ins; on a stretch held out
   /// for the comparison (2026-10-15 19:00–20:00), 0.45 with the join scored 0.593 against 0.421.
@@ -90,6 +93,10 @@ public actor UnderstandingEngine {
     config.textOnly = value
   }
 
+  public func setCadence(_ value: Double) {
+    config.cadence = value
+  }
+
   /// Runs every stage as far as the evidence allows. Concurrent calls coalesce into the running pass.
   @discardableResult
   public func advance(now: Double) async throws -> AdvanceReport {
@@ -130,10 +137,7 @@ public actor UnderstandingEngine {
     let all = before + pending
     let firstAt = min(previous?.at ?? earliest.at, before.first?.at ?? earliest.at)
     let markers = try database.markers(from: firstAt - 1, to: max(now, pendingAll.last?.at ?? earliest.at))
-    let breaks = markers.filter { $0.kind.breaksActivity }.map(\.at)
-    func isHardBreak(_ l: Capture, _ r: Capture) -> Bool {
-      r.at - l.at > config.hardGap || breaks.contains { $0 > l.at && $0 <= r.at }
-    }
+    func isHardBreak(_ l: Capture, _ r: Capture) -> Bool { endsActivity(from: l.at, to: r.at, markers: markers) }
     let decided = Set(try database.boundaries(rightCaptureIDs: pendingAll.map(\.id)).keys)
 
     var ruled: [BoundaryDecision] = []
@@ -149,7 +153,7 @@ public actor UnderstandingEngine {
     var jobs: [BoundaryJob] = []
     if all.count >= 2 {
       let lastAt = all.last!.at
-      let lastSegmentClosed = now - lastAt > config.hardGap || breaks.contains { $0 > lastAt && $0 <= now }
+      let lastSegmentClosed = endsActivity(from: lastAt, to: now, markers: markers)
       try addAnchorJobs(
         all: all, firstPending: before.count, decided: decided, lastSegmentClosed: lastSegmentClosed,
         isHardBreak: isHardBreak, now: now, ruled: &ruled, jobs: &jobs)
@@ -194,7 +198,7 @@ public actor UnderstandingEngine {
       segmentEnd[i] = segmentStart[i + 1] == i + 1 ? i : segmentEnd[i + 1]
     }
     let resolved = try database.ocrResolved(ids: all.map(\.id))
-    let evidence = try database.evidence(for: all)
+    let evidence = try screenEvidence(for: all)
     for i in firstPending..<all.count where i >= 1 && !decided.contains(all[i].id) {
       let l = all[i - 1]
       let r = all[i]
@@ -226,7 +230,7 @@ public actor UnderstandingEngine {
     }
     if job.windowStart > job.segmentStart {
       // The window starts mid-segment: the first line's new text compares against the capture just before it.
-      let before = try database.evidence(
+      let before = try screenEvidence(
         for: try database.focusedCaptures(before: job.window[0].capture.at, count: 1, anchorsOnly: true))
       if let previous = before.first {
         lines[0] = "\(label(job.windowStart)): " + CaptureText.windowLine(job.window[0], previous: previous, clock: config.clock)
@@ -235,8 +239,9 @@ public actor UnderstandingEngine {
     var state: [StatePart] = [
       .text("Rule: \(Questions.boundaryRule)"),
       .text(Questions.capturesHeader(cadence: config.cadence) + "\n" + lines.joined(separator: "\n")),
+      .facts(.boundary(window: job.window, left: job.rightIndex - 1 - job.windowStart, right: job.rightIndex - job.windowStart)),
     ]
-    if !config.textOnly {
+    if decidesWithImages {
       for (capture, index) in [(job.left, job.rightIndex - 1), (job.right, job.rightIndex)] {
         if let image = try modelImage(capture) { state += [.text("Screenshot of capture \(label(index)):"), .image(image)] }
       }
@@ -308,8 +313,8 @@ public actor UnderstandingEngine {
       after.append(capture)
     }
     let last = after.last!
-    if !complete, now - last.at <= config.hardGap, try !database.hasBreakMarker(after: last.at, upTo: now) { return nil }
-    return JoinJob(boundary: boundary, before: try database.evidence(for: before), after: try database.evidence(for: after))
+    if !complete, try !endsActivity(after: last.at, now: now) { return nil }
+    return JoinJob(boundary: boundary, before: try screenEvidence(for: before), after: try screenEvidence(for: after))
   }
 
   func askJoin(_ job: JoinJob, threshold: Double, now: Double) async throws {
@@ -323,8 +328,9 @@ public actor UnderstandingEngine {
     }
     var state: [StatePart] = [
       .text("Rule: \(Questions.joinRule)"), .text("Activity A:\n" + render(job.before)), .text("Activity B:\n" + render(job.after)),
+      .facts(.join(before: job.before, after: job.after)),
     ]
-    if !config.textOnly {
+    if decidesWithImages {
       for (label, capture) in [("activity A", job.before.last!.capture), ("activity B", job.after[job.after.count / 2].capture)] {
         if let image = try modelImage(capture) { state += [.text("Screenshot from \(label):"), .image(image)] }
       }
@@ -358,9 +364,9 @@ public actor UnderstandingEngine {
         Activity(firstCaptureID: first.id, lastCaptureID: first.id, startAt: first.at, endAt: first.at + config.cadence,
           captureCount: 1, isOpen: true))
     }
-    guard var last = try database.capture(id: current.lastCaptureID) else { return 0 }
+    var lastAt = try resumePoint(of: &current)
     while true {
-      let next = try database.focusedCaptures(from: last.at + 0.000_001, limit: 500)
+      let next = try database.focusedCaptures(from: lastAt + 0.000_001, limit: 500)
       if next.isEmpty { break }
       let decided = try database.boundaries(rightCaptureIDs: next.map(\.id))
       let awaitingJoin =
@@ -369,13 +375,20 @@ public actor UnderstandingEngine {
         : try database.awaitingJoin(rightCaptureIDs: decided.values.filter { $0.source == .model && $0.isBoundary }.map(\.rightCaptureID))
       var progressed = false
       for capture in next {
-        guard let boundary = decided[capture.id], !awaitingJoin.contains(capture.id) else { break }
+        // The very first capture has no left side and so never gets a boundary; that happens again once every
+        // capture before it was forgotten.
+        var isFirst = false
+        if decided[capture.id] == nil, !current.isOpen {
+          isFirst = try database.focusedCaptures(before: capture.at, count: 1).isEmpty
+        }
+        guard isFirst || (decided[capture.id] != nil && !awaitingJoin.contains(capture.id)) else { break }
+        let boundary = decided[capture.id]
         progressed = true
         // A closed activity never grows again; whatever follows it starts a new one.
-        if boundary.isBoundary || !current.isOpen {
+        if boundary?.isBoundary ?? true || !current.isOpen {
           if current.isOpen {
             current.isOpen = false
-            current.endAt = boundary.source == .hardBreak ? last.at + config.cadence : capture.at
+            current.endAt = boundary?.source == .hardBreak ? lastAt + config.cadence : capture.at
             try database.update(current)
             closed += 1
           }
@@ -388,22 +401,43 @@ public actor UnderstandingEngine {
           current.captureCount += 1
           try database.update(current)
         }
-        last = capture
+        lastAt = capture.at
       }
       if !progressed || next.count < 500 { break }
     }
     // The open activity ends when its segment does: nobody came back within the hard gap, or a break marker came.
     if current.isOpen {
-      let markerAfter = try database.hasBreakMarker(after: last.at, upTo: now)
-      let ended = now - last.at > config.hardGap || markerAfter
-      if ended {
+      if try endsActivity(after: lastAt, now: now) {
         current.isOpen = false
-        current.endAt = last.at + config.cadence
+        current.endAt = lastAt + config.cadence
         try database.update(current)
         closed += 1
       }
     }
     return closed
+  }
+
+  /// Where the walk over captures resumes for the newest activity: after its last capture. When captures were
+  /// deleted under it (forgetting recent history, a deleted screenshot), that capture may be gone: the activity is
+  /// cut back to the captures it still has, or, with none left, closed so that what comes next starts a new one.
+  /// Waiting for the missing capture instead would stop the engine for good.
+  func resumePoint(of current: inout Activity) throws -> Double {
+    if let last = try database.capture(id: current.lastCaptureID) { return last.at }
+    let surviving = try database.focusedCaptures(from: current.startAt, to: current.endAt + 0.000_001)
+    guard let first = surviving.first, let last = surviving.last else {
+      if current.isOpen {
+        current.isOpen = false
+        try database.update(current)
+      }
+      return current.endAt
+    }
+    current.firstCaptureID = first.id
+    current.startAt = first.at
+    current.lastCaptureID = last.id
+    current.captureCount = surviving.count
+    if current.isOpen { current.endAt = last.at + config.cadence }
+    try database.update(current)
+    return last.at
   }
 
   // MARK: - Stage 3: captions
@@ -441,8 +475,10 @@ public actor UnderstandingEngine {
     }
     let evidence = try activityEvidence(activity)
     let question = config.writesTitles ? Questions.captionAndTitle : Questions.caption
-    var content: [StatePart] = [.text(question + evidence.text(ocrLimit: 300))]
-    if !config.textOnly, let image = try firstImage(of: evidence) { content.append(.image(image)) }
+    var content: [StatePart] = [
+      .text(question + Questions.quoted(evidence.text(ocrLimit: 300))), .facts(.activity(evidence.captures, threads: [])),
+    ]
+    if !config.textOnly, writer.readsImages, let image = try firstImage(of: evidence) { content.append(.image(image)) }
     let result = try await writer.json(
       content: content, keys: config.writesTitles ? ["caption", "title"] : ["caption"], purpose: "caption")
     let caption = Self.written(result.values["caption"], limit: Self.captionLimit) ?? ""
@@ -502,7 +538,9 @@ public actor UnderstandingEngine {
 
   func title(_ activity: Activity) async throws {
     guard let id = activity.id, let caption = activity.caption else { return }
-    let result = try await writer.json(content: [.text(Questions.title + caption)], keys: ["title"], purpose: "title")
+    var content: [StatePart] = [.text(Questions.title + caption)]
+    if let evidence = try? activityEvidence(activity) { content.append(.facts(.activity(evidence.captures, threads: []))) }
+    let result = try await writer.json(content: content, keys: ["title"], purpose: "title")
     let title = Self.cleanTitle(result.values["title"] ?? "")
     try database.setTitle(title, activityID: id)
     try database.record(
@@ -534,8 +572,11 @@ public actor UnderstandingEngine {
     var probability: Double?
     var decision: DecisionRecord?
     if !threads.isEmpty {
-      var state: [StatePart] = [.text(evidence.text(ocrLimit: 200) + (caption.isEmpty ? "" : "\nSummary: \(caption)"))]
-      if !config.textOnly { state += try images(of: evidence).map { .image($0) } }
+      var state: [StatePart] = [
+        .text(Questions.quoted(evidence.text(ocrLimit: 200)) + (caption.isEmpty ? "" : "\nSummary: \(caption)")),
+        .facts(.activity(evidence.captures, threads: threads)),
+      ]
+      if decidesWithImages { state += try images(of: evidence).map { .image($0) } }
       let result = try await decider.decide(state: state, questions: [("thread", .choice(Questions.thread, threadOptions(threads)))])
       guard let answer = result.answers["thread"]?.choice else { throw ModelError.malformed("thread answer") }
       probability = answer.probability
@@ -549,7 +590,7 @@ public actor UnderstandingEngine {
     thread.activityCount += 1
     var card: ActivityThread?
     if thread.activityCount <= 2 || thread.activityCount % 4 == 0, !thread.captions.isEmpty {
-      try await refreshCard(&thread)
+      try await refreshCard(&thread, evidence: evidence.captures)
       card = thread
     }
     try database.assign(
@@ -561,14 +602,20 @@ public actor UnderstandingEngine {
 
   /// Rewrites the thread's name (unless the user renamed it) and description from its latest captions, and asks
   /// its category again (unless the user set it).
-  func refreshCard(_ thread: inout ActivityThread) async throws {
-    let result = try await writer.json(content: [.text(ThreadCard.describeInput(thread))], keys: ["name", "description"], purpose: "thread-name")
+  ///
+  /// `evidence` is captures of activities joining the thread that are not stored in it yet; the card's facts add
+  /// captures of its latest stored activities.
+  func refreshCard(_ thread: inout ActivityThread, evidence: [CaptureEvidence] = []) async throws {
+    let facts = StateFacts.thread(thread, try cardEvidence(thread, adding: evidence))
+    let result = try await writer.json(
+      content: [.text(ThreadCard.describeInput(thread)), .facts(facts)], keys: ["name", "description"], purpose: "thread-name")
     if !thread.isNameLocked { thread.name = Self.written(result.values["name"], limit: Self.nameLimit) ?? thread.name }
     thread.summary = Self.written(result.values["description"], limit: Self.captionLimit) ?? thread.summary
     try database.record(DecisionRecord(kind: "card", subject: "thread:\(thread.id.map(String.init) ?? "new")", answer: thread.name, probability: nil, usage: result.usage, at: Date().timeIntervalSince1970))
     if !thread.isCategoryLocked {
       let category = try await decider.decide(
-        state: [.text(ThreadCard.categoryState(thread))], questions: [("cat", .choice(Questions.category, Questions.categoryOptions))])
+        state: [.text(ThreadCard.categoryState(thread)), .facts(facts)],
+        questions: [("cat", .choice(Questions.category, Questions.categoryOptions))])
       if let answer = category.answers["cat"]?.choice {
         thread.category = ActivityCategory(rawValue: answer.key) ?? .unknown
         try database.record(DecisionRecord(kind: "category", subject: "thread:\(thread.id.map(String.init) ?? "new")", answer: answer.key, probability: answer.probability, usage: category.usage, at: Date().timeIntervalSince1970))
@@ -576,11 +623,31 @@ public actor UnderstandingEngine {
     }
   }
 
-  /// The thread card with a fresh name, description and category.
-  public func refreshedCard(_ thread: ActivityThread) async throws -> ActivityThread {
+  /// The thread card with a fresh name, description and category. `activities` are ones about to join the thread.
+  public func refreshedCard(_ thread: ActivityThread, activities: [Activity] = []) async throws -> ActivityThread {
     var thread = thread
-    try await refreshCard(&thread)
+    var evidence: [CaptureEvidence] = []
+    for activity in activities.suffix(Self.cardActivities) {
+      if let items = try? activityEvidence(activity) { evidence += items.sample(Self.cardSample) }
+    }
+    try await refreshCard(&thread, evidence: evidence)
     return thread
+  }
+
+  /// Activities and captures of each that a card's facts read.
+  static let cardActivities = 3
+  static let cardSample = 12
+
+  /// Captures of the thread's latest stored activities, then `adding`.
+  func cardEvidence(_ thread: ActivityThread, adding: [CaptureEvidence]) throws -> [CaptureEvidence] {
+    var evidence: [CaptureEvidence] = []
+    if let id = thread.id {
+      let stored = try database.activities(threadID: id).suffix(Self.cardActivities - (adding.isEmpty ? 0 : 1))
+      for activity in stored {
+        if let items = try? activityEvidence(activity) { evidence += items.sample(Self.cardSample) }
+      }
+    }
+    return evidence + adding
   }
 
   /// Asks the thread question for an activity with some threads left out. Returns nil for a new thread.
@@ -590,8 +657,11 @@ public actor UnderstandingEngine {
     }
     guard !threads.isEmpty else { return nil }
     let evidence = try activityEvidence(activity)
-    var state: [StatePart] = [.text(evidence.text(ocrLimit: 200) + (activity.caption.map { $0.isEmpty ? "" : "\nSummary: \($0)" } ?? ""))]
-    if !config.textOnly { state += try images(of: evidence).map { .image($0) } }
+    var state: [StatePart] = [
+      .text(Questions.quoted(evidence.text(ocrLimit: 200)) + (activity.caption.map { $0.isEmpty ? "" : "\nSummary: \($0)" } ?? "")),
+      .facts(.activity(evidence.captures, threads: threads)),
+    ]
+    if decidesWithImages { state += try images(of: evidence).map { .image($0) } }
     let result = try await decider.decide(state: state, questions: [("thread", .choice(Questions.thread, threadOptions(threads)))])
     guard let answer = result.answers["thread"]?.choice else { throw ModelError.malformed("thread answer") }
     try database.record(DecisionRecord(kind: "thread-reask", subject: "activity:\(activity.id ?? 0)", answer: answer.key, probability: answer.probability, usage: result.usage, at: Date().timeIntervalSince1970))
@@ -614,12 +684,12 @@ public actor UnderstandingEngine {
     let result: DecisionResult
     do {
       let evidence = try activityEvidence(open)
-      var state: [StatePart] = [.text(evidence.text(ocrLimit: 200))]
-      if !config.textOnly { state += try images(of: evidence).map { .image($0) } }
+      var state: [StatePart] = [.text(Questions.quoted(evidence.text(ocrLimit: 200))), .facts(.activity(evidence.captures, threads: threads))]
+      if decidesWithImages { state += try images(of: evidence).map { .image($0) } }
       result = try await decider.decide(state: state, questions: [("thread", .choice(Questions.thread, threadOptions(threads)))])
     } catch where Self.isItemFailure(error) {
       // The provisional label is a hint for the open activity; one failure settles it, and the final thread follows.
-      try database.record(DecisionRecord(kind: "thread-provisional", subject: "activity:\(id)", answer: "error: \(error)", probability: nil, model: OpenRouter.decider, inputTokens: 0, costUSD: 0, latencyMS: 0, createdAt: now))
+      try database.record(DecisionRecord(kind: "thread-provisional", subject: "activity:\(id)", answer: "error: \(error)", probability: nil, model: UnderstandingModels.localModel, inputTokens: 0, costUSD: 0, latencyMS: 0, createdAt: now))
       return 0
     }
     guard let answer = result.answers["thread"]?.choice else { return 0 }
@@ -672,11 +742,11 @@ public actor UnderstandingEngine {
         }
         group.addTask {
           do {
-            return try await self.decider.decide(state: [.text(Questions.mergeState)], questions: chunk)
+            return try await self.decider.decide(state: [.text(Questions.mergeState), .facts(.threads(threads))], questions: chunk)
           } catch where Self.isItemFailure(error) {
             // These pairs go unanswered tonight and are asked again tomorrow.
-            try self.database.record(DecisionRecord(kind: "error", subject: "merge:\(chunk.first?.key ?? "")", answer: String(describing: error), probability: nil, model: OpenRouter.decider, inputTokens: 0, costUSD: 0, latencyMS: 0, createdAt: now))
-            return DecisionResult(answers: [:], usage: ModelUsage(model: OpenRouter.decider, inputTokens: 0, costUSD: 0, latencyMS: 0))
+            try self.database.record(DecisionRecord(kind: "error", subject: "merge:\(chunk.first?.key ?? "")", answer: String(describing: error), probability: nil, model: UnderstandingModels.localModel, inputTokens: 0, costUSD: 0, latencyMS: 0, createdAt: now))
+            return DecisionResult(answers: [:], usage: ModelUsage(model: UnderstandingModels.localModel, inputTokens: 0, costUSD: 0, latencyMS: 0))
           }
         }
         running += 1
@@ -717,7 +787,7 @@ public actor UnderstandingEngine {
     try database.record(
       DecisionRecord(
         kind: "merge", subject: "night:\(config.clock.day(now))", answer: "\(absorbed) of \(questions.count) pairs", probability: nil,
-        model: OpenRouter.decider, inputTokens: 0, costUSD: cost, latencyMS: 0, createdAt: now))
+        model: UnderstandingModels.localModel, inputTokens: 0, costUSD: cost, latencyMS: 0, createdAt: now))
     return absorbed
   }
 
@@ -774,11 +844,56 @@ public actor UnderstandingEngine {
 
   // MARK: - Helpers
 
+  /// Whether the time from `start` to `end` ends an activity: a gap past the hard gap, a marker of the person leaving
+  /// (`MarkerKind.breaksActivity`), or Screencap not capturing for longer than `captureOffGap`. `markers` must cover
+  /// the span.
+  func endsActivity(from start: Double, to end: Double, markers: [Marker]) -> Bool {
+    let gap = end - start
+    if gap > config.hardGap { return true }
+    return markers.contains { marker in
+      marker.at > start && marker.at <= end && (marker.kind.breaksActivity || (marker.kind.stopsCapture && gap > config.captureOffGap))
+    }
+  }
+
+  /// Whether the activity whose last capture is at `last` has ended by `now`.
+  func endsActivity(after last: Double, now: Double) throws -> Bool {
+    if now - last > config.hardGap { return true }
+    return endsActivity(from: last, to: now, markers: try database.markers(from: last, to: now))
+  }
+
+  /// Screenshots go with the decision questions: Text-only mode is off and the decision model reads them.
+  var decidesWithImages: Bool { !config.textOnly && decider.readsImages }
+
+  /// Captures with the text the questions read: what OCR read, or, when the app exposed its own text (accessibility),
+  /// that exact text followed by the OCR lines it does not cover (`CaptureText.mergedReadingOrder`). A frame whose
+  /// OCR was skipped still says what was on screen when its app gave its text.
+  func screenEvidence(for captures: [Capture]) throws -> [CaptureEvidence] {
+    let evidence = try database.evidence(for: captures)
+    let ax = try database.reader.read { db in try captures.map { try AppDatabase.axLines(db, captureID: $0.id) } }
+    return zip(evidence, ax).map { Self.merging($0, ax: $1) }
+  }
+
+  /// The evidence with its lines replaced by the merged text, laid out top to bottom so `CaptureText.readingOrder`
+  /// (and so every rendering, `newText` included) reads them in the merged order. Unchanged without app text.
+  static func merging(_ evidence: CaptureEvidence, ax: [String]) -> CaptureEvidence {
+    guard !ax.isEmpty else { return evidence }
+    let merged = CaptureText.mergedReadingOrder(ocr: evidence.lines, ax: ax)
+    let lines = merged.enumerated().map { index, text in
+      OCRLine(text: text, x: 0, y: 0.05 + Double(index) * 0.01, width: 1, height: 0.01)
+    }
+    return CaptureEvidence(capture: evidence.capture, lines: lines)
+  }
+
+  /// Whether a capture's text, from either source, had a key or card number masked: its frame goes to no model.
+  static func hadSecret(_ text: (ocr: [OCRLine], ax: [String])) -> Bool {
+    text.ocr.contains { SecretScrubber.hadSecret($0.text) } || text.ax.contains(where: SecretScrubber.hadSecret)
+  }
+
   /// An activity's evidence. One whose captures are gone (deleted under it) is an item failure, settled like any other.
   func activityEvidence(_ activity: Activity) throws -> ActivityEvidence {
     let captures = try database.captures(of: activity)
     guard !captures.isEmpty else { throw UnderstandingError.noCaptures(activity.id ?? 0) }
-    return ActivityEvidence(captures: try database.evidence(for: captures), cadence: config.cadence, clock: config.clock)
+    return ActivityEvidence(captures: try screenEvidence(for: captures), cadence: config.cadence, clock: config.clock)
   }
 
   /// The JPEG the model sees for a capture (a duplicate shows the frame it repeats), or nil when no frame is left
@@ -791,7 +906,7 @@ public actor UnderstandingEngine {
     guard let path = source.framePath, FileManager.default.fileExists(atPath: location.url(path).path) else { return nil }
     if let cached = modelImages.first(where: { $0.id == source.id }) { return cached.jpeg }
     // A frame whose text held a key or a card number goes to no model; its masked text still does.
-    if try database.ocrLines(captureID: source.id).contains(where: { SecretScrubber.hadSecret($0.text) }) { return nil }
+    if try Self.hadSecret(database.screenText(captureID: source.id)) { return nil }
     let jpeg = try FrameEncoder.modelJPEG(from: location.url(path))
     modelImages.append((source.id, jpeg))
     if modelImages.count > Self.modelImageCacheSize { modelImages.removeFirst() }
