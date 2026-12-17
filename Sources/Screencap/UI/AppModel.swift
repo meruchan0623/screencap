@@ -8,6 +8,9 @@ enum MainSection: String, CaseIterable {
   case timeline = "Timeline"
   case canvas = "Canvas"
   case threads = "Threads"
+
+  /// The page's name in the UI's language; `rawValue` stays the English name `--section` is matched against.
+  var title: String { L10n.text(rawValue) }
 }
 
 /// A thread tile in the Threads view: its time over the week ending on the selected day, and its activities on the
@@ -65,6 +68,8 @@ final class AppModel {
   var understanding: UnderstandingDriver?
   var backup: BackupDriver?
   var updates: Updates?
+  /// Writes the hour and day summaries with the person's own model service; nil in snapshots and tests.
+  var digests: DigestDriver?
 
   // Navigation
   var day: Date = Calendar.current.startOfDay(for: Date())
@@ -86,8 +91,10 @@ final class AppModel {
   private(set) var today = DayTimeline(activities: [], dayStart: 0, dayEnd: 0)
   private(set) var threads: [Int64: ActivityThread] = [:]
   private(set) var dayCaptures: [Capture] = []
-  /// Whether a key for the models is set; without one, screenshots are kept and searchable but never sorted.
-  private(set) var hasModelKey = false
+  /// The shown day's captures no activity holds yet, as stretches of one app or site, oldest first.
+  private(set) var unsortedStretches: [CaptureStretch] = []
+  /// The shown day's apps and sites, most time first, from its captures.
+  private(set) var dayPlaces: [PlaceTime] = []
   private(set) var capturesByActivity: [Int64: [Capture]] = [:]
   private(set) var tiles: [ThreadTile] = []
   private(set) var threadActivities: [Activity] = []
@@ -102,6 +109,12 @@ final class AppModel {
   /// From the day's first activity after its last long break (a night) to its last.
   private(set) var span: ClosedRange<Double> = 0...1
   private(set) var story: DayStory?
+  /// The shown day's summary written by the model service (or on this Mac), when there is one.
+  private(set) var dayDigest: PeriodDigestRow?
+  /// The shown day's hour summaries, oldest first.
+  private(set) var hourDigests: [PeriodDigestRow] = []
+  /// Whether a model service is set up and turned on (the app ignores the environment); read on each refresh.
+  private(set) var hasDigestModel = false
   private(set) var isWritingStory = false
   @ObservationIgnored private var storyAsked: (day: Date, at: Date)?
   @ObservationIgnored private var places: [Int64: (place: Place, app: String?)?] = [:]
@@ -135,40 +148,56 @@ final class AppModel {
 
   var isToday: Bool { Calendar.current.isDateInToday(day) }
 
-  /// The shown day's screenshots that kept a frame, oldest first: what a day shows before any activity is sorted.
-  var keptCaptures: [Capture] { dayCaptures.filter { $0.framePath != nil } }
+  /// The shown day's non-duplicate captures (screenshots or text-only), oldest first: what a day shows before any activity is sorted.
+  var keptCaptures: [Capture] { dayCaptures.filter { !$0.isDuplicate } }
 
-  /// What a day with screenshots but no activity yet says about them.
+  /// What a day with captures but no activity yet says about them.
   var unsortedNote: String {
     let count = keptCaptures.count
-    let shots = count == 1 ? "1 screenshot" : "\(count) screenshots"
-    guard isToday else { return "\(shots), not sorted into activities." }
-    return hasModelKey
-      ? "\(shots) so far. The first activity appears a few minutes after you start working."
-      : "\(shots) so far. Add an OpenRouter key in Settings to sort them into activities."
+    guard isToday else { return L10n.format("%d screens captured, not sorted into activities yet.", count) }
+    return L10n.format("%d screens captured so far, not sorted into activities yet.", count)
+  }
+
+  /// Why the day's captures are not sorted yet, and what happens next: the understanding pass's own trouble when it
+  /// has one, else that sorting runs in the background.
+  var sortingStatus: String {
+    if let stopped = understanding?.stoppedNote { return stopped }
+    if let error = understanding?.lastError { return error }
+    return isToday
+      ? L10n.text("Screencap sorts them into activities and threads in the background; they appear here as it finishes.")
+      : L10n.text("Until then, here is what was on screen, by app and site.")
   }
 
   func thread(_ id: Int64?) -> ActivityThread? { id.flatMap { threads[$0] } }
 
   func threadName(_ id: Int64?) -> String {
-    guard let id else { return "Finding its thread…" }
-    return threads[id]?.name ?? "Thread"
+    guard let id else { return L10n.text("Finding its thread…") }
+    return threads[id]?.name ?? L10n.text("Thread")
   }
 
   /// An activity's thread name; one whose thread question kept failing is settled without a thread.
   func threadName(of activity: Activity) -> String {
-    activity.threadID == nil && activity.isThreadLocked ? "No thread" : threadName(activity.threadID)
+    activity.threadID == nil && activity.isThreadLocked ? L10n.text("No thread") : threadName(activity.threadID)
   }
 
   // MARK: Loading
 
   func refresh() {
+    // The canvas reads its day on its own, so a failure below never leaves it unread.
+    if section == .canvas { canvas.show(day) }
+    // Without the threads the day still shows, by name-less threads, rather than not at all.
     do {
       threads = Dictionary(uniqueKeysWithValues: try database.allThreads().compactMap { t in t.id.map { ($0, t) } })
+    } catch {
+      Log.ui.error("threads failed: \(String(describing: error), privacy: .public)")
+    }
+    do {
       let activities = try database.activities(from: dayStart, to: dayEnd)
       timeline = DayTimeline(activities: activities, dayStart: dayStart, dayEnd: dayEnd)
-      dayCaptures = try database.focusedCaptures(from: dayStart).filter { $0.at < dayEnd }
-      hasModelKey = OpenRouter.storedKey() != nil
+      dayCaptures = try database.focusedCaptures(from: dayStart, to: dayEnd)
+      let until = isToday ? min(Date().timeIntervalSince1970 + 1, dayEnd) : dayEnd
+      unsortedStretches = CaptureStretches.make(CaptureStretches.unsorted(dayCaptures, activities: activities), until: until)
+      dayPlaces = CaptureStretches.places(dayCaptures, until: until)
       capturesByActivity = group(activities, dayCaptures)
       dayThreads = buildDayThreads(activities)
       chapters = DayChapters(activities: activities).chapters
@@ -181,10 +210,10 @@ final class AppModel {
       current = try database.latestActivity().flatMap { $0.isOpen ? $0 : nil }
       tiles = try loadTiles()
       if section == .threads { loadCovers() }
-      if section == .canvas { canvas.show(day) }
       if let openThreadID { threadActivities = try database.activities(threadID: openThreadID).reversed() }
       if !query.isEmpty, section != .canvas { try runSearch() }
       lastRefresh = Date()
+      loadDigests()
       loadStory()
     } catch {
       Log.ui.error("refresh failed: \(String(describing: error), privacy: .public)")
@@ -224,6 +253,12 @@ final class AppModel {
     for activity in activities {
       minutes[calendar.startOfDay(for: Date(timeIntervalSince1970: activity.startAt)), default: 0] += activity.minutes
     }
+    // A day with captures but no activity yet still had time on screen: about a minute a capture.
+    for (start, count) in (try? database.captureDays(calendar: calendar)) ?? [:] {
+      let day = Date(timeIntervalSince1970: start)
+      guard interval.contains(day), minutes[day] == nil else { continue }
+      minutes[day] = Double(count)
+    }
     return minutes
   }
 
@@ -237,6 +272,41 @@ final class AppModel {
     }
     places[threadID] = found
     return found
+  }
+
+  /// Reads the shown day's summaries. A failure leaves the page without them rather than failing the refresh.
+  func loadDigests() {
+    hasDigestModel = settings.current.analysis.isConfigured(environment: nil)
+    do {
+      let rows = try database.digests(level: nil, from: dayStart, to: dayEnd)
+      hourDigests = rows.filter { $0.level == .hour && $0.startAt >= dayStart && $0.startAt < dayEnd }.sorted { $0.startAt < $1.startAt }
+      dayDigest = rows.first { $0.level == .day && $0.startAt <= dayStart + 3600 && $0.endAt >= dayEnd - 3600 && $0.hasText }
+    } catch {
+      Log.ui.error("digests failed: \(String(describing: error), privacy: .public)")
+      hourDigests = []
+      dayDigest = nil
+    }
+  }
+
+  /// The written summary of the hour holding moment `t` on the shown day, if any.
+  func hourDigest(at t: Double) -> PeriodDigestRow? {
+    hourDigests.first { $0.startAt <= t && t < $0.endAt && $0.hasText }
+  }
+
+  /// The end of the latest hour of the shown day with a written summary: "summarized through 14:30".
+  var summarizedThrough: Double? {
+    hourDigests.filter(\.hasText).map(\.endAt).max()
+  }
+
+  /// Deletes the summaries overlapping `[from, to)`, through the digester when it runs (so it stops rewriting them
+  /// meanwhile), else straight from the store.
+  func deleteDigests(from: Double, to: Double) {
+    if let digests {
+      digests.deleteDigests(from: from, to: to)
+    } else {
+      _ = try? database.deleteDigests(from: from, to: to, levels: [.hour, .day])
+    }
+    loadDigests()
   }
 
   /// Asks for the day's story: once for a past day, and for today at most every 30 minutes as it changes.
@@ -293,7 +363,9 @@ final class AppModel {
       let laneDay = day(latest)
       let span = spans[laneDay] ?? latest.startAt...latest.endAt
       // Until the model's pick arrives: the representative screenshot of the thread's longest activity.
-      let cover = items.sorted { $0.minutes > $1.minutes }.lazy.compactMap { self.representative(of: $0) }.first
+      // A screen with a picture or read text beats one whose text failed: the longest activity's pick otherwise.
+      let picks = items.sorted { $0.minutes > $1.minutes }.compactMap { self.representative(of: $0) }
+      let cover = picks.first { Self.hasContent($0) } ?? picks.first
       return ThreadTile(
         thread: thread, weekMinutes: items.map(\.minutes).reduce(0, +), laneDay: laneDay,
         lane: items.filter { day($0) == laneDay }, laneSpan: span.lowerBound...max(span.upperBound, span.lowerBound + 60),
@@ -310,11 +382,14 @@ final class AppModel {
   func search(_ query: String) throws -> (results: [SearchResult], count: Int) {
     let hits = try database.search(query, limit: 400)
     let captures = try database.captures(ids: hits.map(\.captureID)).sorted { $0.at > $1.at }
-    var seen = Set<Int64>()
+    var seen = Set<String>()
     var results: [SearchResult] = []
-    for capture in captures where capture.isFocusedDisplay {
+    for capture in captures {
       let activity = try database.activities(from: capture.at - 0.001, to: capture.at + 0.001).first
-      if let id = activity?.id { guard seen.insert(id).inserted else { continue } }
+      if let id = activity?.id {
+        let key = "\(id)-\(capture.displayID)"
+        guard seen.insert(key).inserted else { continue }
+      }
       results.append(SearchResult(capture: capture, activity: activity))
       if results.count == 120 { break }
     }
@@ -326,7 +401,12 @@ final class AppModel {
   func searchMark(in capture: Capture, query: String) -> CGRect? {
     let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
     guard let longest = words.max(by: { $0.count < $1.count }), let lines = try? database.ocrLines(captureID: capture.id) else { return nil }
-    func has(_ line: OCRLine, _ word: String) -> Bool { line.text.range(of: word, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+    func has(_ line: OCRLine, _ word: String) -> Bool {
+      if line.text.range(of: word, options: [.caseInsensitive, .diacriticInsensitive]) != nil { return true }
+      // Search matches CJK characters across the spaces OCR sometimes reads between them (`SearchText`).
+      guard SearchText.containsCJK(word) else { return false }
+      return line.text.filter { !$0.isWhitespace }.range(of: word, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+    }
     guard let line = lines.first(where: { line in words.allSatisfy { has(line, $0) } }) ?? lines.first(where: { has($0, longest) }) else { return nil }
     return CGRect(x: CGFloat(line.x), y: CGFloat(line.y), width: CGFloat(line.width), height: CGFloat(line.height))
   }
@@ -373,16 +453,24 @@ final class AppModel {
   /// The screenshot an activity is shown by (see `Moments.representative`).
   func representative(of activity: Activity) -> Capture? { representative(among: captures(of: activity)) }
 
-  func representative(among all: [Capture]) -> Capture? { Moments.representative(among: all) }
+  /// Prefers a screen with a picture, then one whose text was read, so a text-only day still shows words.
+  func representative(among all: [Capture]) -> Capture? { CaptureStretches.representative(among: all) }
 
   /// A thread's cover candidates over `activities`: the representative screenshot of each place it happened at, the
   /// five places with the most captures.
   func coverCandidates(for activities: [Activity]) -> [Capture] {
     let all = activities.flatMap { captures(of: $0) }.filter { $0.context.bundleID != Self.ownBundleID }
-    return Dictionary(grouping: all, by: \.context.placeKey).values
+    let picks = Dictionary(grouping: all, by: \.context.placeKey).values
       .sorted { $0.count > $1.count }
       .prefix(5)
       .compactMap { representative(among: $0) }
+    let shown = picks.filter(Self.hasContent)
+    return shown.isEmpty ? picks : shown
+  }
+
+  /// Whether a capture can show something as a cover: its screenshot, or screen text that was read.
+  static func hasContent(_ capture: Capture) -> Bool {
+    capture.framePath != nil || capture.duplicateOf != nil || capture.ocrState == .done
   }
 
   var isLoadingCovers: Bool { coverTask != nil }
@@ -479,9 +567,9 @@ final class AppModel {
     expandedCaptureID = nil
   }
 
-  /// The selected activity's screenshots that can be expanded: the kept ones, in order.
+  /// The selected activity's non-duplicate captures that can be expanded, in order.
   var expandableCaptures: [Capture] {
-    selectedActivity.map { captures(of: $0).filter { !$0.isDuplicate && $0.framePath != nil } } ?? []
+    selectedActivity.map { captures(of: $0).filter { !$0.isDuplicate } } ?? []
   }
 
   /// Expands `capture` (else the selected screenshot, else the activity's middle one) over the main window.
@@ -522,6 +610,22 @@ final class AppModel {
       refresh()
       understanding?.poke()
     }
+  }
+}
+
+extension PeriodDigestRow {
+  /// Whether the row holds a summary to show: written by the model or on this Mac, not waiting or failed.
+  var hasText: Bool {
+    (state == .done || state == .local || state == .stale) && !(title ?? "").isEmpty
+  }
+
+  /// Written on this Mac from a template rather than by the model service.
+  var isLocal: Bool { state == .local || model.isEmpty || model == UnderstandingModels.localModel }
+
+  /// The stored body as plain JSON objects, for reading a few fields.
+  var bodyObject: [String: Any]? {
+    guard let body, let data = body.data(using: .utf8) else { return nil }
+    return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
   }
 }
 

@@ -4,25 +4,21 @@ import ScreencapCore
 import SwiftUI
 
 /// The first launch, one step a screen: what Screencap is, the two permissions it needs (each step turns to done by
-/// itself once the permission is granted), the key for the models, and where the app lives afterwards.
+/// itself once the permission is granted), and where the app lives afterwards.
 struct OnboardingView: View {
   enum Step: Int, CaseIterable {
-    case welcome, screen, accessibility, automation, key, done
+    case welcome, screen, accessibility, automation, done
   }
 
   @State var step: Step
   /// Shows one step on its own and finishes after it, for a permission asked of somebody who was onboarded
   /// before that permission existed.
   var onlyStep: Step?
-  /// Saves the key and starts understanding with it.
-  var saveKey: (String) -> Void
   var finish: () -> Void
   @State private var screenAllowed = CGPreflightScreenCaptureAccess()
   @State private var accessibilityAllowed = AXIsProcessTrusted()
   @State private var askedForScreen = false
-  @State private var key = ""
-  @State private var hasKey = OpenRouter.storedKey() != nil
-  @State private var textOnly = SettingsStore().current.textOnlyMode
+  @State private var askedForAccessibility = false
   @State private var automationSummary = AutomationAccess.summary()
   @State private var askingAutomation = false
 
@@ -55,47 +51,54 @@ struct OnboardingView: View {
     switch step {
     case .welcome:
       page(
-        icon: Image(nsImage: NSApp.applicationIconImage), title: "Screencap remembers your day",
-        body: "It captures the screen when something holds still, reads it on this Mac, and turns your day into the threads of your work and play.") {
-          Button("Get started") { go(.screen) }.buttonStyle(PillStyle(prominent: true, height: 34))
+        icon: Image(nsImage: NSApp.applicationIconImage), title: L10n.text("Screencap remembers your day"),
+        body: L10n.text("It captures the screen when something holds still, reads it on this Mac, and turns your day into the threads of your work and play.")) {
+          Button(L10n.text("Get started")) { go(.screen) }.buttonStyle(PillStyle(prominent: true, height: 34))
         }
     case .screen:
       page(
-        icon: symbol("rectangle.dashed.badge.record"), title: "Allow screen recording",
-        body: "Screenshots and screen text are kept on this Mac. Password managers and their web vaults are never captured.") {
+        icon: symbol("rectangle.dashed.badge.record"), title: L10n.text("Allow screen recording"),
+        body: L10n.text("Screenshots and screen text are kept on this Mac. Password managers and their web vaults are never captured.")) {
           if screenAllowed {
-            done("Allowed") { go(.accessibility) }
+            done(L10n.text("Allowed")) { go(.accessibility) }
           } else {
-            Button("Allow") {
+            Button(L10n.text("Allow")) {
               askedForScreen = true
               CGRequestScreenCaptureAccess()
             }
             .buttonStyle(PillStyle(prominent: true, height: 34))
             if askedForScreen {
-              Button("Allowed already? Reopen Screencap") { Self.relaunch() }.buttonStyle(PillStyle())
+              Button(L10n.text("Allowed already? Reopen Screencap")) { Self.relaunch() }.buttonStyle(PillStyle())
             }
           }
         }
     case .accessibility:
       page(
-        icon: symbol("macwindow"), title: "Read window titles and pages",
-        body: "With Accessibility, Screencap knows which document, chat or page was in front, without asking any app.") {
+        icon: symbol("macwindow"), title: L10n.text("Read window titles and pages"),
+        body: L10n.text("With Accessibility, Screencap knows which document, chat or page was in front, without asking any app.")) {
           if accessibilityAllowed {
-            done("Allowed") { go(.automation) }
+            done(L10n.text("Allowed")) { go(.automation) }
           } else {
-            Button("Allow") { AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary) }
+            Button(L10n.text("Allow")) {
+              askedForAccessibility = true
+              AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+            }
               .buttonStyle(PillStyle(prominent: true, height: 34))
-            Button("Not now") { go(.automation) }.buttonStyle(PillStyle())
+            if askedForAccessibility,
+               let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+              Button(L10n.text("Open System Settings")) { NSWorkspace.shared.open(url) }.buttonStyle(PillStyle())
+            }
+            Button(L10n.text("Not now")) { go(.automation) }.buttonStyle(PillStyle())
           }
         }
     case .automation:
       page(
-        icon: symbol("arrow.uturn.backward.square"), title: "Jump back into your work",
-        body: "Press \(ResumePaletteController.shortcutName) to pick up a thread where you left it. To put you back on the right page, Screencap asks your browser which tabs are open — macOS will ask you to allow that once per browser.") {
+        icon: symbol("arrow.uturn.backward.square"), title: L10n.text("Jump back into your work"),
+        body: L10n.format("Press %@ to pick up a thread where you left it. To put you back on the right page, Screencap asks your browser which tabs are open — macOS will ask you to allow that once per browser.", ResumePaletteController.shortcutName)) {
           if askingAutomation {
-            Text("Answer the dialogs macOS is showing…").font(.ui(13)).foregroundStyle(Theme.ink4)
+            Text(L10n.text("Answer the dialogs macOS is showing…")).font(.ui(13)).foregroundStyle(Theme.ink4)
           } else {
-            Button("Allow") {
+            Button(L10n.text("Allow")) {
               askingAutomation = true
               Task {
                 let states = await AutomationAccess.request()
@@ -104,46 +107,22 @@ struct OnboardingView: View {
               }
             }
             .buttonStyle(PillStyle(prominent: true, height: 34))
-            Text(automationSummary).font(.ui(12)).foregroundStyle(Theme.ink5).multilineTextAlignment(.center)
+            Text(L10n.text(automationSummary)).font(.ui(12)).foregroundStyle(Theme.ink5).multilineTextAlignment(.center)
               .fixedSize(horizontal: false, vertical: true)
             if !AutomationAccess.anyAllowed(), !AutomationAccess.anyUnasked() {
-              Button("Open System Settings") { AutomationAccess.openSettings() }.buttonStyle(PillStyle())
+              Button(L10n.text("Open System Settings")) { AutomationAccess.openSettings() }.buttonStyle(PillStyle())
             }
-            Button(AutomationAccess.anyAllowed() ? "Continue" : "Not now") {
-              if onlyStep == nil { go(.key) } else { finish() }
+            Button(L10n.text(AutomationAccess.anyAllowed() ? "Continue" : "Not now")) {
+              if onlyStep == nil { go(.done) } else { finish() }
             }
             .buttonStyle(PillStyle())
           }
         }
-    case .key:
-      page(
-        icon: symbol("sparkles"), title: "Connect the models",
-        body: "Screencap uses your OpenRouter key to sort your day into activities and threads with AI models, for about $2 a month at eight hours a day. Every request uses zero data retention: neither OpenRouter nor the models keep it or train on it.") {
-          if hasKey {
-            done("Key saved") { go(.done) }
-          } else {
-            HStack(spacing: 8) {
-              SecureField("sk-or-…", text: $key)
-                .textFieldStyle(.plain).font(.mono(13))
-                .padding(.horizontal, 14).frame(width: 260, height: 34)
-                .background(Capsule().fill(Theme.wash))
-                .onSubmit(save)
-              Button("Save", action: save).buttonStyle(PillStyle(prominent: true, height: 34)).disabled(!key.hasPrefix("sk-or-"))
-            }
-            Toggle("Send no screenshots, only text", isOn: $textOnly)
-              .toggleStyle(.checkbox).font(.ui(13)).foregroundStyle(Theme.ink3)
-              .onChange(of: textOnly) { _, value in SettingsStore().update { $0.textOnlyMode = value } }
-            HStack(spacing: 6) {
-              Button("Get a key") { NSWorkspace.shared.open(URL(string: "https://openrouter.ai/keys")!) }.buttonStyle(PillStyle())
-              Button("Later") { go(.done) }.buttonStyle(PillStyle())
-            }
-          }
-        }
     case .done:
       page(
-        icon: Image(nsImage: MenuBarGlyph.image()).renderingMode(.template), title: "Screencap is in your menu bar",
-        body: "Click its icon, or press ⌥⌘S anywhere, to see today; press \(ResumePaletteController.shortcutName) to jump back into a thread. The first threads appear a few minutes after you start working.") {
-          Button("Open today", action: finish).buttonStyle(PillStyle(prominent: true, height: 34))
+        icon: Image(nsImage: MenuBarGlyph.image()).renderingMode(.template), title: L10n.text("Screencap is in your menu bar"),
+        body: L10n.format("Click its icon, or press ⌥⌘S anywhere, to see today; press %@ to jump back into a thread. The first threads appear a few minutes after you start working.", ResumePaletteController.shortcutName)) {
+          Button(L10n.text("Open today"), action: finish).buttonStyle(PillStyle(prominent: true, height: 34))
         }
     }
   }
@@ -165,18 +144,11 @@ struct OnboardingView: View {
   func done(_ label: String, next: @escaping () -> Void) -> some View {
     VStack(spacing: 14) {
       Label(label, systemImage: "checkmark.circle.fill").font(.ui(13.5, .medium)).foregroundStyle(Theme.exact)
-      Button("Continue", action: next).buttonStyle(PillStyle(prominent: true, height: 34))
+      Button(L10n.text("Continue"), action: next).buttonStyle(PillStyle(prominent: true, height: 34))
     }
   }
 
   func go(_ next: Step) { withAnimation(.easeOut(duration: 0.2)) { step = next } }
-
-  func save() {
-    guard key.hasPrefix("sk-or-") else { return }
-    saveKey(key)
-    key = ""
-    hasKey = true
-  }
 
   /// macOS can need a fresh start before a new screen recording grant takes effect.
   static func relaunch() {

@@ -34,6 +34,7 @@ enum SnapshotRunner {
     await render(DayView(model: model), size: CGSize(width: 1180, height: 2600), to: directory.appendingPathComponent("day-full.png"))
     model.section = .timeline
     await render(MainView(model: model), size: size, to: directory.appendingPathComponent("timeline.png"))
+    await render(MainView(model: model), size: size, to: directory.appendingPathComponent("timeline-dark.png"), dark: true)
     await render(TimelinePage(model: model), size: CGSize(width: 1180, height: 2600), to: directory.appendingPathComponent("timeline-full.png"))
     model.section = .day
 
@@ -50,7 +51,7 @@ enum SnapshotRunner {
     await render(SettingsView(model: model) {}, size: CGSize(width: 520, height: 760), to: directory.appendingPathComponent("settings.png"), dark: true)
     for step in OnboardingView.Step.allCases {
       await render(
-        OnboardingView(step: step, saveKey: { _ in }, finish: {}), size: CGSize(width: 560, height: 520),
+        OnboardingView(step: step, finish: {}), size: CGSize(width: 560, height: 520),
         to: directory.appendingPathComponent("onboarding-\(step.rawValue).png"), dark: true)
     }
 
@@ -59,6 +60,7 @@ enum SnapshotRunner {
     // The model's cover picks, when a key is there to ask with.
     for _ in 0..<120 where model.isLoadingCovers { try? await Task.sleep(for: .milliseconds(500)) }
     await render(MainView(model: model), size: size, to: directory.appendingPathComponent("threads.png"))
+    await render(MainView(model: model), size: size, to: directory.appendingPathComponent("threads-dark.png"), dark: true)
     if let top = model.tiles.first?.thread.id {
       model.openThreadID = top
       model.refresh()

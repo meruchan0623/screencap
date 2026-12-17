@@ -105,16 +105,23 @@ struct DayView: View {
   var header: some View {
     VStack(alignment: .leading, spacing: 4) {
       HStack(alignment: .firstTextBaseline) {
-        Text(model.day.formatted(.dateTime.weekday(.wide).day().month(.wide))).font(.ui(13)).foregroundStyle(Theme.ink5)
+        Text(model.day.formatted(.dateTime.weekday(.wide).day().month(.wide).locale(L10n.locale))).font(.ui(13)).foregroundStyle(Theme.ink5)
         Spacer()
         if !model.timeline.items.isEmpty {
           Text(durationText(model.timeline.activeMinutes)).font(.mono(13)).foregroundStyle(Theme.ink4)
         }
       }
-      Text(model.story?.headline ?? (model.timeline.items.isEmpty ? (model.isToday && !model.keptCaptures.isEmpty ? "The day so far" : "A quiet day") : " "))
-        .font(.system(size: 30, weight: .medium)).tracking(-0.5).foregroundStyle(Theme.ink)
-        .redacted(reason: model.story == nil && model.isWritingStory ? .placeholder : [])
-        .contentTransition(.opacity)
+      if let digest = model.dayDigest {
+        DayDigestHeader(model: model, digest: digest)
+      } else {
+        Text(model.story?.headline ?? (model.timeline.items.isEmpty ? (model.isToday && !model.keptCaptures.isEmpty ? L10n.text("The day so far") : L10n.text("A quiet day")) : " "))
+          .font(.system(size: 30, weight: .medium)).tracking(-0.5).foregroundStyle(Theme.ink)
+          .redacted(reason: model.story == nil && model.isWritingStory ? .placeholder : [])
+          .contentTransition(.opacity)
+        if !model.hourDigests.isEmpty {
+          DigestDeleteButton(model: model)
+        }
+      }
       if model.isToday, let stopped = model.understanding?.stoppedNote {
         Text(stopped).font(.ui(13)).foregroundStyle(Theme.ink4).fixedSize(horizontal: false, vertical: true)
           .padding(.top, 4)
@@ -124,31 +131,178 @@ struct DayView: View {
 
 }
 
-/// A day with no activity yet: why, and its latest screenshots, so the first minutes after installing (or of any day)
-/// show what Screencap has already taken.
-struct UnsortedDay: View {
+/// The day's summary in the header: its headline (in place of the day story's), a few sentences, how far it reaches
+/// and who wrote it, the loose ends folded away, and a way to delete the day's summaries.
+struct DayDigestHeader: View {
   let model: AppModel
+  let digest: PeriodDigestRow
+  @State private var showsLoops = false
 
   var body: some View {
-    let captures = model.keptCaptures
-    VStack(alignment: .leading, spacing: 18) {
-      Text(
-        captures.isEmpty
-          ? (model.isToday ? "Nothing captured yet today. The first activity appears a few minutes after capture starts." : "Nothing was captured on this day.")
-          : model.unsortedNote
-      )
-      .font(.ui(13.5)).foregroundStyle(Theme.ink6)
-      if !captures.isEmpty {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top), count: 3), alignment: .leading, spacing: 16) {
-          ForEach(captures.suffix(6).reversed(), id: \.id) { capture in
-            VStack(alignment: .leading, spacing: 7) {
-              Screenshot(url: model.frameURL(capture), maxPixels: 560, cornerRadius: 9)
-                .aspectRatio(CGFloat(capture.pixelWidth) / CGFloat(max(capture.pixelHeight, 1)), contentMode: .fit)
-              Text(clockText(capture.at)).font(.mono(12.5)).foregroundStyle(Theme.ink5)
+    let body = digest.bodyObject
+    let headline = (body?["headline"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? digest.title ?? ""
+    let summary = (body?["summary"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? digest.summary
+    let loops = (body?["open_loops"] as? [String] ?? []).filter { !$0.isEmpty }
+    VStack(alignment: .leading, spacing: 6) {
+      Text(headline)
+        .font(.system(size: 30, weight: .medium)).tracking(-0.5).foregroundStyle(Theme.ink)
+        .fixedSize(horizontal: false, vertical: true)
+        .contentTransition(.opacity)
+      if let summary, !summary.isEmpty {
+        Text(summary).font(.ui(14)).foregroundStyle(Theme.ink3).lineSpacing(2).textSelection(.enabled)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      HStack(spacing: 10) {
+        Text(throughLine).font(.ui(12)).foregroundStyle(Theme.ink5)
+        Spacer()
+        DigestDeleteButton(model: model)
+      }
+      .padding(.top, 2)
+      if !loops.isEmpty {
+        DisclosureGroup(isExpanded: $showsLoops) {
+          VStack(alignment: .leading, spacing: 3) {
+            ForEach(Array(loops.enumerated()), id: \.offset) { _, loop in
+              Text("· " + loop).font(.ui(12.5)).foregroundStyle(Theme.ink3).fixedSize(horizontal: false, vertical: true)
             }
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.top, 4)
+        } label: {
+          Text(L10n.format("Loose ends (%ld)", loops.count)).font(.ui(12.5, .medium)).foregroundStyle(Theme.ink4)
+        }
+      }
+    }
+  }
+
+  /// "Summarized through 14:30 · gpt-…", or that it was written on this Mac.
+  var throughLine: String {
+    let through = model.summarizedThrough.map { L10n.format("Summarized through %@", clockText($0)) } ?? L10n.text("Summarized")
+    let writer = digest.isLocal ? L10n.text("on this Mac") : digest.model
+    return through + " · " + writer + (digest.state == .stale ? " · " + L10n.text("updating") : "")
+  }
+}
+
+/// Deletes the shown day's hour and day summaries, after asking. The captures stay.
+struct DigestDeleteButton: View {
+  let model: AppModel
+  @State private var asking = false
+
+  var body: some View {
+    Button(L10n.text("Delete this day's summaries")) { asking = true }
+      .buttonStyle(.borderless).font(.ui(12)).foregroundStyle(Theme.ink5)
+      .confirmationDialog(L10n.text("Delete this day's summaries?"), isPresented: $asking) {
+        Button(L10n.text("Delete Summaries"), role: .destructive) { model.deleteDigests(from: model.dayStart, to: model.dayEnd) }
+      } message: {
+        Text(L10n.text("The hour and day summaries of this day are removed from this Mac and from the backup. Screenshots, activities and threads stay."))
+      }
+  }
+}
+
+/// A day with no activity yet: why, where the time went by app and site, and its latest screens, so the first
+/// minutes after installing (or a day understanding has not reached) show what Screencap has already taken.
+struct UnsortedDay: View {
+  let model: AppModel
+  @State private var inspectedCapture: Capture?
+
+  var body: some View {
+    let captures = model.keptCaptures.filter { $0.context.bundleID != AppModel.ownBundleID }
+    VStack(alignment: .leading, spacing: 18) {
+      if captures.isEmpty {
+        EmptyDayNote(model: model)
+      } else {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(model.unsortedNote).font(.ui(13.5, .medium)).foregroundStyle(Theme.ink3)
+          Text(model.sortingStatus).font(.ui(12.5)).foregroundStyle(Theme.ink5).fixedSize(horizontal: false, vertical: true)
+        }
+        PlaceChips(model: model, places: Array(model.dayPlaces.prefix(10)))
+        SectionLabel(L10n.text("Latest screens"))
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top), count: 3), alignment: .leading, spacing: 16) {
+          ForEach(captures.suffix(9).reversed(), id: \.id) { capture in
+            VStack(alignment: .leading, spacing: 7) {
+              CaptureImage(model: model, capture: capture, maxPixels: 560, cornerRadius: 9)
+                .aspectRatio(16.0 / 10.0, contentMode: .fit)
+              // A text-only screen already names its time and app on the card.
+              if model.frameURL(capture) != nil {
+                HStack(spacing: 6) {
+                  Text(clockText(capture.at)).font(.mono(12)).foregroundStyle(Theme.ink5)
+                  Text(capture.context.appName ?? "").font(.ui(12)).foregroundStyle(Theme.ink4).lineLimit(1)
+                }
+                OCRPreviewText(database: model.database, captureID: capture.id, limit: 140, lineLimit: 2)
+              }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { inspectedCapture = capture }
+            .help(L10n.text("Show the screen's text"))
           }
         }
       }
+    }
+    .sheet(item: $inspectedCapture) { capture in
+      OCRTextModal(database: model.database, capture: capture)
+    }
+  }
+}
+
+/// A day with nothing captured: said plainly, with what to expect.
+struct EmptyDayNote: View {
+  let model: AppModel
+  var compact = false
+
+  var body: some View {
+    VStack(alignment: compact ? .center : .leading, spacing: 6) {
+      Image(systemName: model.isToday ? "clock" : "moon.zzz").font(.system(size: compact ? 22 : 18, weight: .regular))
+        .foregroundStyle(Theme.ink5)
+      Text(model.isToday ? L10n.text("Nothing captured yet today") : L10n.text("Nothing was captured on this day"))
+        .font(.ui(14, .medium)).foregroundStyle(Theme.ink3)
+      Text(
+        model.isToday
+          ? L10n.text("Screens are captured while you work; the first ones show here within a minute or two.")
+          : L10n.text("Pick another day with the arrows or the date above.")
+      )
+      .font(.ui(12.5)).foregroundStyle(Theme.ink5).multilineTextAlignment(compact ? .center : .leading)
+    }
+  }
+}
+
+/// The day's apps and sites as chips, each with its icon and its time.
+struct PlaceChips: View {
+  let model: AppModel
+  let places: [PlaceTime]
+
+  var body: some View {
+    FlowLayout(spacing: 6) {
+      ForEach(places) { place in
+        HStack(spacing: 6) {
+          PlaceGlyph(model: model, bundleID: place.bundleID, host: place.host, size: 16)
+          Text(place.host.map(siteName) ?? place.appName).font(.ui(12, .medium)).foregroundStyle(Theme.ink2).lineLimit(1)
+          Text(durationText(place.minutes)).font(.mono(11)).foregroundStyle(Theme.ink5)
+        }
+        .padding(.leading, 7).padding(.trailing, 10)
+        .frame(height: 28)
+        .background(Capsule().fill(Theme.wash))
+        .help(place.titles.prefix(3).joined(separator: "\n"))
+      }
+    }
+  }
+}
+
+/// A host as people say it: without its "www.".
+func siteName(_ host: String) -> String { host.hasPrefix("www.") ? String(host.dropFirst(4)) : host }
+
+/// An app's or a site's icon, else a plain glyph.
+struct PlaceGlyph: View {
+  let model: AppModel
+  let bundleID: String?
+  let host: String?
+  var size: CGFloat = 18
+
+  var body: some View {
+    let place: Place? = host.flatMap { $0.isEmpty ? nil : Place.site($0) } ?? bundleID.map(Place.app)
+    if let place, let image = model.icons.image(for: place, app: bundleID) {
+      model.icons.icon(image, for: place).frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
+    } else {
+      Image(systemName: "macwindow").font(.system(size: size * 0.72)).foregroundStyle(Theme.ink5).frame(width: size, height: size)
     }
   }
 }
@@ -275,10 +429,11 @@ struct StripPreview: View {
 
   var body: some View {
     let inner = width - 16
+    let frameURL = capture.flatMap(model.frameURL)
     VStack(alignment: .leading, spacing: 0) {
-      Screenshot(url: capture.flatMap(model.frameURL), maxPixels: 560, cornerRadius: 9, crop: capture?.window)
-        .frame(width: inner, height: inner * 10 / 16)
-        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+      CaptureImage(model: model, capture: capture, maxPixels: 560, cornerRadius: 9, title: activity.label)
+      .frame(width: inner, height: inner * 10 / 16)
+      .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
       HStack(spacing: 6) {
         ThreadMark(model: model, threadID: activity.threadID, size: 16)
         Text(model.threadName(of: activity)).font(.ui(12, .medium)).foregroundStyle(Theme.ink2).lineLimit(1)
@@ -287,6 +442,17 @@ struct StripPreview: View {
       }
       .padding(.top, 8)
       Text(activity.label).font(.ui(12.5)).foregroundStyle(Theme.ink3).lineLimit(1).padding(.top, 2)
+      if let hour = model.hourDigest(at: at), let title = hour.title {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+          Text(clockText(hour.startAt)).font(.mono(10.5)).foregroundStyle(Theme.ink6)
+          Text(title).font(.ui(12)).foregroundStyle(Theme.ink4).lineLimit(2)
+        }
+        .padding(.top, 4)
+      }
+      if frameURL != nil {
+        OCRPreviewText(database: model.database, captureID: capture?.id, limit: 120, lineLimit: 2)
+          .padding(.top, 3)
+      }
     }
     .padding(8)
     .frame(width: width, alignment: .leading)
@@ -331,9 +497,9 @@ struct ThreadDaySection: View {
         if !thread.isMajor {
           // A shorter thread is one row: its moments as small screenshots beside its time.
           ForEach(thread.moments) { moment in
-            Screenshot(url: moment.capture.flatMap(model.frameURL), maxPixels: 240, cornerRadius: 6, crop: moment.capture?.window)
-              .frame(width: 72, height: 45)
-              .onTapGesture { model.select(moment.activity, capture: moment.capture) }
+            CaptureImage(model: model, capture: moment.capture, maxPixels: 240, cornerRadius: 6, title: moment.activity.label)
+            .frame(width: 72, height: 45)
+            .onTapGesture { model.select(moment.activity, capture: moment.capture) }
           }
         }
         Text(durationText(thread.minutes)).font(.mono(12.5)).foregroundStyle(Theme.ink3)
@@ -377,9 +543,13 @@ struct MomentView: View {
 
   var body: some View {
     let selected = model.selectedActivityID == moment.activity.id
+    let frameURL = moment.capture.flatMap(model.frameURL)
     VStack(alignment: .leading, spacing: 0) {
       Color.clear.aspectRatio(16 / 10, contentMode: .fit)
-        .overlay(Screenshot(url: moment.capture.flatMap(model.frameURL), maxPixels: 760, cornerRadius: 10, crop: moment.capture?.window).frame(maxWidth: .infinity, maxHeight: .infinity))
+        .overlay {
+          CaptureImage(model: model, capture: moment.capture, maxPixels: 760, cornerRadius: 10, title: moment.activity.label)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(selected ? Theme.ink : .clear, lineWidth: 1.5))
       HStack(alignment: .firstTextBaseline, spacing: 7) {
@@ -387,6 +557,10 @@ struct MomentView: View {
         Text(moment.activity.label).font(.ui(13, .medium)).foregroundStyle(Theme.ink2).lineLimit(1)
       }
       .padding(.top, 8)
+      if frameURL != nil {
+        OCRPreviewText(database: model.database, captureID: moment.capture?.id, limit: 140, lineLimit: 2)
+          .padding(.top, 3)
+      }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .contentShape(Rectangle())

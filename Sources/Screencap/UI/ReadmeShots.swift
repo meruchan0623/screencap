@@ -53,7 +53,7 @@ enum ReadmeShots {
     }
 
     await SnapshotRunner.render(
-      OnboardingView(step: .screen, saveKey: { _ in }, finish: {}), size: CGSize(width: 560, height: 520),
+      OnboardingView(step: .screen, finish: {}), size: CGSize(width: 560, height: 520),
       to: directory.appendingPathComponent("onboarding.png"), dark: true)
     await ReadmeFrames.window(model: model, to: directory.appendingPathComponent("window-frames"))
     await ReadmeFrames.popup(model: model, to: directory.appendingPathComponent("popup-frames"))

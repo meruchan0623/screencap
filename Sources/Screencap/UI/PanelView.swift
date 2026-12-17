@@ -77,11 +77,18 @@ struct PanelView: View {
           // Before the first activity is sorted, the latest screenshot shows that capture works.
           Text(model.understanding?.stoppedNote ?? model.unsortedNote).font(.ui(12.5)).foregroundStyle(Theme.ink6)
             .fixedSize(horizontal: false, vertical: true)
-          Screenshot(url: model.frameURL(latest), maxPixels: 900, cornerRadius: 10)
-            .aspectRatio(CGFloat(latest.pixelWidth) / CGFloat(max(latest.pixelHeight, 1)), contentMode: .fit)
-            .frame(width: Self.inner)
+          Group {
+            if let url = model.frameURL(latest) {
+              Screenshot(url: url, maxPixels: 900, cornerRadius: 10)
+                .aspectRatio(CGFloat(latest.pixelWidth) / CGFloat(max(latest.pixelHeight, 1)), contentMode: .fit)
+            } else {
+              OCRTextCard(database: model.database, capture: latest, limit: 360, cornerRadius: 10, compact: true)
+                .aspectRatio(16.0 / 10.0, contentMode: .fit)
+            }
+          }
+          .frame(width: Self.inner)
         } else {
-          Text("Nothing yet today.").font(.ui(12.5)).foregroundStyle(Theme.ink6).padding(.top, 4)
+          Text(L10n.text("Nothing yet today.")).font(.ui(12.5)).foregroundStyle(Theme.ink6).padding(.top, 4)
         }
       } else {
         DayStrip(model: model, onOpen: openActivity, pinnedFraction: pinnedFraction, showsCard: false, pointer: .link, onScrub: { scrubTime = $0 })
@@ -115,7 +122,7 @@ struct PanelView: View {
   var summary: some View {
     HStack(alignment: .center, spacing: 6) {
       // Headlines run to about 55 characters; at 14 pt two lines hold the longest beside the time and buttons.
-      Text(model.story?.headline ?? "Today").font(.ui(14, .medium)).foregroundStyle(Theme.ink).lineLimit(2)
+      Text(model.story?.headline ?? L10n.text("Today")).font(.ui(14, .medium)).foregroundStyle(Theme.ink).lineLimit(2)
         .fixedSize(horizontal: false, vertical: true)
       Spacer(minLength: 8)
       Text(durationText(model.today.activeMinutes)).font(.mono(12)).foregroundStyle(Theme.ink4).padding(.trailing, 2)
@@ -126,8 +133,8 @@ struct PanelView: View {
         search.isOpen = true
         fieldFocused = true
       }
-      .help("Search everything you have seen")
-      RoundIconButton(systemName: "arrow.up.forward.app", size: 26, action: openMain).help("Open Screencap")
+      .help(L10n.text("Search everything you have seen"))
+      RoundIconButton(systemName: "arrow.up.forward.app", size: 26, action: openMain).help(L10n.text("Open Screencap"))
     }
   }
 
@@ -136,7 +143,7 @@ struct PanelView: View {
   var searchField: some View {
     HStack(spacing: 8) {
       Image(systemName: "magnifyingglass").font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.ink4)
-      TextField("", text: $search.query, prompt: Text("Search everything you have seen").foregroundStyle(Theme.ink6))
+      TextField("", text: $search.query, prompt: Text(L10n.text("Search everything you have seen")).foregroundStyle(Theme.ink6))
         .textFieldStyle(.plain)
         .font(.ui(15, .medium)).foregroundStyle(Theme.ink).tint(Theme.ink)
         .focused($fieldFocused)
@@ -157,7 +164,7 @@ struct PanelView: View {
           if search.isActive { search.reset() } else { close() }
         }
       if search.isActive {
-        RoundIconButton(systemName: "xmark", size: 26) { search.reset() }.help("Clear")
+        RoundIconButton(systemName: "xmark", size: 26) { search.reset() }.help(L10n.text("Clear"))
       }
     }
     .overlay(alignment: .bottom) {
@@ -169,9 +176,16 @@ struct PanelView: View {
 
   @ViewBuilder var stage: some View {
     if let scrubTime, let moment = model.moment(at: scrubTime) {
+      let frameURL = moment.capture.flatMap(model.frameURL)
       VStack(alignment: .leading, spacing: 0) {
-        Screenshot(url: moment.capture.flatMap(model.frameURL), maxPixels: 900, cornerRadius: 10, crop: moment.capture?.window)
-          .frame(width: Self.inner, height: Self.inner * 10 / 16)
+        Group {
+          if let frameURL {
+            Screenshot(url: frameURL, maxPixels: 900, cornerRadius: 10, crop: moment.capture?.window)
+          } else {
+            OCRTextCard(database: model.database, capture: moment.capture, limit: 320, cornerRadius: 10, compact: true)
+          }
+        }
+        .frame(width: Self.inner, height: Self.inner * 10 / 16)
         HStack(spacing: 6) {
           ThreadMark(model: model, threadID: moment.activity.threadID, size: 16)
           Text(model.threadName(of: moment.activity)).font(.ui(12.5, .medium)).foregroundStyle(Theme.ink2).lineLimit(1)
@@ -180,6 +194,10 @@ struct PanelView: View {
         }
         .padding(.top, 10)
         Text(moment.activity.label).font(.ui(12.5)).foregroundStyle(Theme.ink3).lineLimit(1).padding(.top, 3)
+        if frameURL != nil {
+          OCRPreviewText(database: model.database, captureID: moment.capture?.id, limit: 100, lineLimit: 1, font: .ui(11.5))
+            .padding(.top, 2)
+        }
       }
     } else {
       ScrollView {
@@ -219,7 +237,7 @@ struct PanelView: View {
   /// (Zooming to the match lost to this: most matches are in tab titles and sidebars, so the zooms looked alike.)
   @ViewBuilder var results: some View {
     if search.results.isEmpty {
-      Text("Nothing on screen matched.").font(.ui(12.5)).foregroundStyle(Theme.ink6).padding(.top, 8)
+      Text(L10n.text("Nothing on screen matched.")).font(.ui(12.5)).foregroundStyle(Theme.ink6).padding(.top, 8)
     } else {
       ScrollViewReader { proxy in
         ScrollView {
@@ -251,17 +269,34 @@ struct PanelResult: View {
   @State private var mark: CGRect?
 
   var body: some View {
+    let thumbURL = model.thumbURL(result.capture)
     VStack(alignment: .leading, spacing: 0) {
       Color.clear.aspectRatio(16 / 10, contentMode: .fit)
-        .overlay(Screenshot(url: model.thumbURL(result.capture), maxPixels: 520, cornerRadius: 9, mark: mark))
+        .overlay {
+          if let thumbURL {
+            Screenshot(url: thumbURL, maxPixels: 520, cornerRadius: 9, mark: mark)
+          } else {
+            OCRTextCard(database: model.database, capture: result.capture, limit: 220, cornerRadius: 9, compact: true)
+          }
+        }
         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(chosen ? Theme.ink : .clear, lineWidth: 1.5))
       Text(result.activity?.label ?? result.capture.context.windowTitle ?? "").font(.ui(12, .medium)).foregroundStyle(Theme.ink2)
         .lineLimit(2).fixedSize(horizontal: false, vertical: true).padding(.top, 6)
       Text("\(whenText(result.capture)) · \(result.capture.context.urlHost ?? result.capture.context.appName ?? "")")
         .font(.ui(11)).foregroundStyle(Theme.ink5).lineLimit(1).padding(.top, 1)
+      if thumbURL != nil {
+        OCRPreviewText(database: model.database, captureID: result.capture.id, limit: 90, lineLimit: 1, font: .ui(10.5))
+          .padding(.top, 2)
+      }
     }
     .contentShape(Rectangle())
-    .task(id: "\(result.id) \(query)") { mark = model.searchMark(in: result.capture, query: query) }
+    .task(id: "\(result.id) \(query)") {
+      guard thumbURL != nil else {
+        mark = nil
+        return
+      }
+      mark = model.searchMark(in: result.capture, query: query)
+    }
   }
 
   /// The time today, else the weekday (this week) or the date, with the time.
@@ -271,8 +306,8 @@ struct PanelResult: View {
     if calendar.isDateInToday(date) { return clockText(capture.at) }
     let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: Date())).day ?? 0
     return days < 7
-      ? "\(date.formatted(.dateTime.weekday(.abbreviated))) \(clockText(capture.at))"
-      : "\(date.formatted(.dateTime.month(.abbreviated).day())) \(clockText(capture.at))"
+      ? "\(date.formatted(.dateTime.weekday(.abbreviated).locale(L10n.locale))) \(clockText(capture.at))"
+      : "\(date.formatted(.dateTime.month(.abbreviated).day().locale(L10n.locale))) \(clockText(capture.at))"
   }
 }
 

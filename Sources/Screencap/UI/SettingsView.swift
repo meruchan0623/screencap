@@ -1,18 +1,18 @@
 import AppKit
 import Carbon
+import Combine
 import ScreencapCore
 import ServiceManagement
 import SwiftUI
 
-/// Only what operating capture, the models and the backup needs.
+/// Only what operating capture, understanding (with the person's own model service) and the backup needs.
 struct SettingsView: View {
   let model: AppModel
   var onChange: () -> Void
   @State private var settings: ScreencapCore.Settings
-  @State private var key = ""
-  @State private var hasKey = OpenRouter.storedKey() != nil
   @State private var backupSecret = ""
   @State private var newExclusion = ""
+  @State private var newDomain = ""
   @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
   @State private var recoveryMessage: String?
   @State private var recoveryText = ""
@@ -20,7 +20,6 @@ struct SettingsView: View {
   @State private var hasBackupSecret = Keychain.read(.backupSecretKey) != nil
   @State private var checkMessage: String?
   @State private var isChecking = false
-  @State private var keyMessage: String?
   @State private var shownRecoveryKey: String?
 
   init(model: AppModel, onChange: @escaping () -> Void) {
@@ -30,95 +29,100 @@ struct SettingsView: View {
   }
 
   var body: some View {
+    let lang = settings.language
     Form {
-      Section("Appearance") {
-        Picker("Theme", selection: $settings.appearance) {
-          ForEach(Appearance.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+      Section(L10n.text("Appearance", language: lang)) {
+        Picker(L10n.text("Theme", language: lang), selection: $settings.appearance) {
+          ForEach(Appearance.allCases, id: \.self) { Text(L10n.appearanceTitle($0, in: lang)).tag($0) }
         }
         .pickerStyle(.segmented)
-        Toggle("Show site icons", isOn: $settings.fetchesSiteIcons)
-        Text("Each site's icon is fetched once from the site itself, so that site sees one request from your Mac. Off shows the browser's icon.")
+        Picker(L10n.text("Language", language: lang), selection: $settings.language) {
+          ForEach(AppLanguage.allCases, id: \.self) { Text(L10n.languageOptionTitle($0, in: lang)).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        Toggle(L10n.text("Show site icons", language: lang), isOn: $settings.fetchesSiteIcons)
+        Text(L10n.text("Each site's icon is fetched once from the site itself, so that site sees one request from your Mac. Off shows the browser's icon.", language: lang))
           .font(.caption).foregroundStyle(.secondary)
       }
-      Section("Understanding") {
-        HStack {
-          SecureField(hasKey ? "OpenRouter key saved in the Keychain" : "OpenRouter API key", text: $key)
-          Button("Save") {
-            guard !key.isEmpty else { return }
-            guard Keychain.write(Data(key.utf8), for: .openRouterKey) else {
-              keyMessage = "The Keychain refused the key; nothing was saved."
-              return
-            }
-            key = ""
-            hasKey = true
-            keyMessage = nil
-            onChange()
+      ModelsSection(model: model, analysis: $settings.analysis, textOnly: $settings.textOnlyMode, language: lang)
+      Section(L10n.text("Capture", language: lang)) {
+        Picker(L10n.text("Capture interval", language: lang), selection: $settings.captureInterval) {
+          ForEach(intervalOptions, id: \.self) { seconds in
+            Text(L10n.intervalTitle(seconds, in: lang)).tag(seconds)
           }
-          .disabled(key.isEmpty)
         }
-        if let keyMessage { Text(keyMessage).font(.caption).foregroundStyle(.red) }
-        Text("Screencap uses this key to sort your day into activities and threads with AI models through OpenRouter. Every request uses zero data retention: OpenRouter and the models keep no copy and never train on it, unless you turn on logging in your OpenRouter account.")
+        Text(L10n.text("Maximum time between captures when the screen and input are quiet. Activity changes still capture sooner.", language: lang))
           .font(.caption).foregroundStyle(.secondary)
-        Toggle("Text-only mode: send no screenshots to the models", isOn: $settings.textOnlyMode)
-        Text("Window titles, sites and screen text still go to OpenRouter, with keys and card numbers masked. Screenshots improve activity boundaries by a few points.")
-          .font(.caption).foregroundStyle(.secondary)
-        if let problem = model.understanding?.lastError {
-          Text("Last problem: \(problem)").font(.caption).foregroundStyle(.red)
-        }
-      }
-      Section("Capture") {
-        Toggle("Open at login", isOn: $launchAtLogin)
+        Toggle(L10n.text("Open at login", language: lang), isOn: $launchAtLogin)
           .onChange(of: launchAtLogin) { _, enabled in
             do { if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch {
               launchAtLogin = SMAppService.mainApp.status == .enabled
             }
           }
-        LabeledContent("Never capture", value: "Password managers and their web vaults, private browser windows")
-        Text("Screencap knows the common password managers. If yours is missing, add it here.")
+        Text(L10n.text("Captures older than 14 days are deleted from this Mac, with their screenshots and screen text. Activities and threads stay.", language: lang))
+          .font(.caption).foregroundStyle(.secondary)
+        LabeledContent(L10n.text("Never capture", language: lang), value: L10n.text("Password managers and their web vaults, private browser windows", language: lang))
+        Text(L10n.text("Screencap knows the common password managers. If yours is missing, add it here.", language: lang))
           .font(.caption).foregroundStyle(.secondary)
         ForEach(settings.excludedBundleIDs, id: \.self) { bundleID in
           HStack {
             Text(bundleID)
             Spacer()
-            Button("Remove") { settings.excludedBundleIDs.removeAll { $0 == bundleID } }
+            Button(L10n.text("Remove", language: lang)) { settings.excludedBundleIDs.removeAll { $0 == bundleID } }
           }
         }
         HStack {
-          Picker("Exclude an app", selection: $newExclusion) {
-            Text("Choose a running app").tag("")
+          Picker(L10n.text("Exclude an app", language: lang), selection: $newExclusion) {
+            Text(L10n.text("Choose a running app", language: lang)).tag("")
             ForEach(runningApps, id: \.self) { Text($0).tag($0) }
           }
-          Button("Add") {
+          Button(L10n.text("Add", language: lang)) {
             if !newExclusion.isEmpty, !settings.excludedBundleIDs.contains(newExclusion) { settings.excludedBundleIDs.append(newExclusion) }
             newExclusion = ""
           }
           .disabled(newExclusion.isEmpty)
         }
+        ForEach(settings.excludedDomains, id: \.self) { domain in
+          HStack {
+            Text(domain)
+            Spacer()
+            Button(L10n.text("Remove", language: lang)) { settings.excludedDomains.removeAll { $0 == domain } }
+          }
+        }
+        HStack {
+          TextField(L10n.text("Exclude a site", language: lang), text: $newDomain, prompt: Text("example.com"))
+            .onSubmit(addDomain)
+          Button(L10n.text("Add", language: lang), action: addDomain)
+            .disabled(CaptureGate.normalizedDomain(newDomain) == nil)
+        }
+        Text(L10n.text("Nothing is captured while one of these sites, or a subdomain of it, is the page in front. The browser is still captured on other sites.", language: lang))
+          .font(.caption).foregroundStyle(.secondary)
+        BlockedTodayRow(database: model.database, language: lang)
       }
-      AgentsSection(access: $settings.agents, location: model.location)
-      Section("Backup") {
-        Toggle("Back up to your own storage", isOn: $settings.backup.isEnabled)
-        Picker("Provider", selection: $settings.backup.provider) {
-          ForEach(BackupProvider.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+      AgentsSection(access: $settings.agents, location: model.location, language: lang)
+      Section(L10n.text("Backup", language: lang)) {
+        Toggle(L10n.text("Back up to your own storage", language: lang), isOn: $settings.backup.isEnabled)
+        Picker(L10n.text("Provider", language: lang), selection: $settings.backup.provider) {
+          ForEach(BackupProvider.allCases, id: \.self) { Text(L10n.backupProviderTitle($0, in: lang)).tag($0) }
         }
         switch settings.backup.provider {
         case .amazonS3:
-          TextField("Region", text: $settings.backup.region, prompt: Text("eu-central-1"))
+          TextField(L10n.text("Region", language: lang), text: $settings.backup.region, prompt: Text("eu-central-1"))
         case .cloudflareR2:
-          TextField("Account ID", text: $settings.backup.accountID, prompt: Text("From the R2 overview page"))
+          TextField(L10n.text("Account ID", language: lang), text: $settings.backup.accountID, prompt: Text(L10n.text("From the R2 overview page", language: lang)))
         case .backblazeB2:
-          TextField("Region", text: $settings.backup.region, prompt: Text("us-west-004"))
+          TextField(L10n.text("Region", language: lang), text: $settings.backup.region, prompt: Text("us-west-004"))
         case .other:
-          TextField("Endpoint", text: $settings.backup.endpoint, prompt: Text("https://s3.example.com"))
-          TextField("Region", text: $settings.backup.region, prompt: Text("us-east-1"))
+          TextField(L10n.text("Endpoint", language: lang), text: $settings.backup.endpoint, prompt: Text("https://s3.example.com"))
+          TextField(L10n.text("Region", language: lang), text: $settings.backup.region, prompt: Text("us-east-1"))
         }
-        TextField("Bucket", text: $settings.backup.bucket)
-        TextField("Access key ID", text: $settings.backup.accessKeyID)
+        TextField(L10n.text("Bucket", language: lang), text: $settings.backup.bucket)
+        TextField(L10n.text("Access key ID", language: lang), text: $settings.backup.accessKeyID)
         HStack {
-          SecureField(hasBackupSecret ? "Secret saved in the Keychain" : "Secret access key", text: $backupSecret)
-          Button("Save") {
+          SecureField(L10n.text(hasBackupSecret ? "Secret saved in the Keychain" : "Secret access key", language: lang), text: $backupSecret)
+          Button(L10n.text("Save", language: lang)) {
             guard Keychain.write(Data(backupSecret.utf8), for: .backupSecretKey) else {
-              checkMessage = "The Keychain refused the secret; nothing was saved."
+              checkMessage = L10n.text("The Keychain refused the secret; nothing was saved.", language: lang)
               return
             }
             backupSecret = ""
@@ -127,11 +131,11 @@ struct SettingsView: View {
           .disabled(backupSecret.isEmpty)
         }
         HStack {
-          Button(isChecking ? "Checking…" : "Check connection") {
+          Button(L10n.text(isChecking ? "Checking…" : "Check connection", language: lang)) {
             isChecking = true
             let backup = settings.backup
             Task {
-              checkMessage = await BackupDriver.check(backup)
+              checkMessage = L10n.text(await BackupDriver.check(backup), language: lang)
               isChecking = false
             }
           }
@@ -142,42 +146,79 @@ struct SettingsView: View {
           if let shownRecoveryKey {
             Text(shownRecoveryKey).font(.system(.body, design: .monospaced)).textSelection(.enabled)
             HStack {
-              Button("Copy") { copyConcealed(shownRecoveryKey) }
-              Button("Hide") { self.shownRecoveryKey = nil }
+              Button(L10n.text("Copy", language: lang)) { copyConcealed(shownRecoveryKey) }
+              Button(L10n.text("Hide", language: lang)) { self.shownRecoveryKey = nil }
             }
           } else {
-            Button("Show recovery key") { showRecoveryKey() }
+            Button(L10n.text("Show recovery key", language: lang)) { showRecoveryKey() }
           }
         } else {
           HStack {
-            SecureField("Recovery key of an existing backup", text: $recoveryText)
-            Button("Use") { useRecoveryKey() }.disabled(BackupKey(recoveryText: recoveryText) == nil)
+            SecureField(L10n.text("Recovery key of an existing backup", language: lang), text: $recoveryText)
+            Button(L10n.text("Use", language: lang)) { useRecoveryKey() }.disabled(BackupKey(recoveryText: recoveryText) == nil)
           }
         }
         if let recoveryMessage { Text(recoveryMessage).font(.caption).foregroundStyle(.secondary) }
         Text(
-          "Screenshots and history are encrypted on this Mac before upload, so the provider sees only object names, which carry dates, their sizes and upload times. The first backup into an empty bucket makes the key. Copy its recovery key into your password manager: another Mac needs it to read or continue the backup, and without it nobody can read the backup."
+          L10n.text("Screenshots and history are encrypted on this Mac before upload, so the provider sees only object names, which carry dates, their sizes and upload times. The first backup into an empty bucket makes the key. Copy its recovery key into your password manager: another Mac needs it to read or continue the backup, and without it nobody can read the backup.", language: lang)
         )
         .font(.caption).foregroundStyle(.secondary)
         if let problem = model.backup?.lastError {
-          Text("Last problem: \(problem)").font(.caption).foregroundStyle(.red)
+          Text(L10n.format("Last problem: %@", problem, language: lang)).font(.caption).foregroundStyle(.red)
         } else if settings.backup.isEnabled, let last = model.backup?.lastBackup {
-          Text("Up to date as of \(last.formatted(date: .omitted, time: .shortened))").font(.caption).foregroundStyle(.secondary)
+          Text(L10n.format("Up to date as of %@", last.formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(L10n.locale(for: lang))), language: lang)).font(.caption).foregroundStyle(.secondary)
         }
       }
-      ResumeSection(database: model.database, location: model.location, resume: $settings.resume)
-      if let updates = model.updates { UpdatesSection(updates: updates) }
+      ResumeSection(database: model.database, location: model.location, language: lang, resume: $settings.resume)
+      if let updates = model.updates { UpdatesSection(updates: updates, language: lang) }
     }
     .formStyle(.grouped)
     .frame(minWidth: 520, maxWidth: .infinity, minHeight: 420, maxHeight: .infinity)
-    .onChange(of: settings) { _, value in
+    .onChange(of: settings) { old, value in
+      guard value != model.settings.current else { return }
       model.settings.update { $0 = value }
+      if old.language != value.language {
+        LanguageState.shared.set(value.language)
+        L10n.apply(toBundle: value.language)
+      }
       onChange()
     }
+    // Any defaults write in the process posts this, window frames included, so it only rereads the settings.
+    // Posted on whichever thread wrote (Sparkle writes from its own), so it is brought to the main thread first.
+    .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).receive(on: DispatchQueue.main)) { _ in
+      syncFromStore()
+    }
+    // Coming back to the window also rereads the Keychain, where onboarding may have saved a key meanwhile.
+    .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+      syncFromStore(keychain: true)
+    }
+  }
+
+  private func syncFromStore(keychain: Bool = false) {
+    let latest = model.settings.current
+    if settings != latest {
+      settings = latest
+    }
+    guard keychain else { return }
+    let storedHasSecret = Keychain.read(.backupSecretKey) != nil
+    if hasBackupSecret != storedHasSecret {
+      hasBackupSecret = storedHasSecret
+    }
+  }
+
+  private func addDomain() {
+    settings.excludeDomain(newDomain)
+    newDomain = ""
   }
 
   var runningApps: [String] {
     NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.bundleIdentifier).sorted()
+  }
+
+  private var intervalOptions: [Double] {
+    let presets: [Double] = [10, 15, 30, 60, 120, 300]
+    if presets.contains(settings.captureInterval) { return presets }
+    return (presets + [settings.captureInterval]).sorted()
   }
 
   /// Shows the recovery key in this window, which Screencap never captures. It is never written to a file, which a
@@ -197,7 +238,7 @@ struct SettingsView: View {
     pasteboard.declareTypes([.string, concealed], owner: nil)
     pasteboard.setString(text, forType: .string)
     pasteboard.setString("", forType: concealed)
-    recoveryMessage = "Copied. Paste it into your password manager."
+    recoveryMessage = L10n.text("Copied. Paste it into your password manager.", language: settings.language)
   }
 
   /// Keeps backing up into a bucket made on another Mac, with the key it was sealed with.
@@ -207,10 +248,57 @@ struct SettingsView: View {
       try BackupKeyStore.save(key)
       recoveryText = ""
       hasBackupKey = true
-      recoveryMessage = "Saved in the Keychain."
+      recoveryMessage = L10n.text("Saved in the Keychain.", language: settings.language)
     } catch {
       recoveryMessage = String(describing: error)
     }
+  }
+}
+
+/// How many captures were kept out today and why (`AppDatabase.blockedCaptures`), so a quiet day can be told from
+/// one Screencap left out on purpose.
+struct BlockedTodayRow: View {
+  let database: AppDatabase
+  let language: AppLanguage
+  @State private var summary: String?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 2) {
+      LabeledContent(L10n.text("Kept out today", language: language), value: summary ?? "")
+      Text(L10n.text("Captures left out on purpose: an excluded app or site, a private window, a password field or prompt, or a pause.", language: language))
+        .font(.caption).foregroundStyle(.secondary)
+    }
+    .task {
+      let database = database
+      let language = language
+      summary = await Task.detached(priority: .utility) {
+        BlockedTally.summary((try? database.blockedCaptures(day: TimeFormatter().day(Date().timeIntervalSince1970))) ?? [], language: language)
+      }.value
+    }
+  }
+}
+
+/// Words for `CaptureGate.BlockReason`s, for Settings and the menu.
+enum BlockedTally {
+  static func title(_ reason: CaptureGate.BlockReason, language: AppLanguage) -> String {
+    let english =
+      switch reason {
+      case .paused: "Paused"
+      case .excludedApp: "Excluded app"
+      case .excludedSite: "Excluded site"
+      case .passwordPage: "Password page"
+      case .privateWindow: "Private window"
+      case .secureInput: "Password field"
+      case .authDialog: "Password prompt"
+      case .screenUnavailable, .permissionLost, .idle: reason.rawValue
+      }
+    return L10n.text(english, language: language)
+  }
+
+  /// "Private window 3 · Excluded site 2", or "None".
+  static func summary(_ counts: [(reason: CaptureGate.BlockReason, count: Int, lastAt: Double)], language: AppLanguage) -> String {
+    guard !counts.isEmpty else { return L10n.text("None", language: language) }
+    return counts.map { "\(title($0.reason, language: language)) \($0.count)" }.joined(separator: " · ")
   }
 }
 
@@ -219,6 +307,7 @@ struct SettingsView: View {
 struct ResumeSection: View {
   let database: AppDatabase
   let location: StoreLocation
+  let language: AppLanguage
   @Binding var resume: ResumeSettings
   @State private var recording = false
   @State private var keyMonitor: Any?
@@ -229,12 +318,12 @@ struct ResumeSection: View {
   @State private var rebuilt: String?
 
   var body: some View {
-    Section("Resume") {
-      Toggle("Jump back into a thread", isOn: $resume.isEnabled)
+    Section(L10n.text("Resume", language: language)) {
+      Toggle(L10n.text("Jump back into a thread", language: language), isOn: $resume.isEnabled)
       if resume.isEnabled {
         details
       } else {
-        Text("Off, the shortcut opens nothing and Screencap stops working out the places of each thread.")
+        Text(L10n.text("Off, the shortcut opens nothing and Screencap stops working out the places of each thread.", language: language))
           .font(.caption).foregroundStyle(.secondary)
       }
     }
@@ -244,13 +333,13 @@ struct ResumeSection: View {
 
   @ViewBuilder private var details: some View {
     HStack {
-      Text("Shortcut")
+      Text(L10n.text("Shortcut", language: language))
       Spacer()
       if resume.shortcut != nil, !recording {
-        Button("Use ⌥Space") { resume.shortcut = nil }
+        Button(L10n.text("Use ⌥Space", language: language)) { resume.shortcut = nil }
           .buttonStyle(.borderless)
       }
-      Button(recording ? "Type the shortcut…" : ResumePaletteController.shortcutName) {
+      Button(recording ? L10n.text("Type the shortcut…", language: language) : ResumePaletteController.shortcutName) {
         recording ? stopRecording() : startRecording()
       }
       .font(.mono(12))
@@ -259,10 +348,10 @@ struct ResumeSection: View {
       Text(note).font(.caption).foregroundStyle(.orange)
     }
     HStack {
-      Text(automation).font(.caption).foregroundStyle(.secondary)
+      Text(L10n.text(automation, language: language)).font(.caption).foregroundStyle(.secondary)
       Spacer()
       if AutomationAccess.anyUnasked() {
-        Button(asking ? "Asking…" : "Ask") {
+        Button(L10n.text(asking ? "Asking…" : "Ask", language: language)) {
           asking = true
           Task {
             let states = await AutomationAccess.request()
@@ -272,40 +361,41 @@ struct ResumeSection: View {
         }
         .disabled(asking)
       } else {
-        Button("Open Settings") { AutomationAccess.openSettings() }
+        Button(L10n.text("Open Settings", language: language)) { AutomationAccess.openSettings() }
       }
     }
     Text(
-      "To put you back on the right page, Screencap asks your browser which tabs are open. Without that it can"
-        + " only bring the browser's window forward."
+      L10n.text("To put you back on the right page, Screencap asks your browser which tabs are open. Without that it can only bring the browser's window forward.", language: language)
     )
     .font(.caption).foregroundStyle(.secondary)
     HStack {
-      Text(rebuilt ?? "Places are worked out again every ten minutes.").font(.caption).foregroundStyle(.secondary)
+      Text(rebuilt ?? L10n.text("Places are worked out again every ten minutes.", language: language)).font(.caption).foregroundStyle(.secondary)
       Spacer()
-      Button("Rebuild now") {
-        rebuilt = "Working…"
+      Button(L10n.text("Rebuild now", language: language)) {
+        rebuilt = L10n.text("Working…", language: language)
         let database = database
         let cache = location.claudeSessionCache
         Task.detached(priority: .utility) {
           let sessions = ClaudeSessionIndex.build(cache: cache)
           let report = try? BindingBuilder().rebuild(
             in: database, readers: ThingReaders.standard(sessions: sessions))
-          let said = report.map { "\($0.things) places in \($0.threads) threads." } ?? "Could not rebuild."
+          let said =
+            report.map { L10n.format("%ld places in %ld threads.", $0.things, $0.threads, language: language) }
+            ?? L10n.text("Could not rebuild.", language: language)
           await MainActor.run { rebuilt = said }
         }
       }
     }
     if !excluded.isEmpty {
-      DisclosureGroup("Places taken out of threads (\(excluded.count))") {
+      DisclosureGroup(L10n.format("Places taken out of threads (%ld)", excluded.count, language: language)) {
         ForEach(excluded) { item in
           HStack {
             VStack(alignment: .leading, spacing: 1) {
               Text(item.thing.label).lineLimit(1).truncationMode(.middle)
-              Text("Out of \(item.threadName)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+              Text(L10n.format("Out of %@", item.threadName, language: language)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
-            Button("Put back") {
+            Button(L10n.text("Put back", language: language)) {
               guard let thingID = item.thing.id else { return }
               try? database.include(thingID: thingID, inThread: item.threadID)
               excluded = (try? database.excludedPlaces()) ?? []
@@ -331,7 +421,7 @@ struct ResumeSection: View {
           resume.shortcut = shortcut == .optionSpace ? nil : shortcut
           stopRecording()
         } else {
-          recordingHint = "Hold ⌘, ⌥ or ⌃ with the key, or press escape to keep the shortcut you have."
+          recordingHint = L10n.text("Hold ⌘, ⌥ or ⌃ with the key, or press escape to keep the shortcut you have.", language: language)
         }
       }
       return nil
@@ -350,16 +440,17 @@ struct ResumeSection: View {
 
 struct UpdatesSection: View {
   @Bindable var updates: Updates
+  let language: AppLanguage
 
   var body: some View {
-    Section("Updates") {
-      Toggle("Check for updates automatically", isOn: $updates.automaticallyChecks)
-      Toggle("Download and install updates automatically", isOn: $updates.automaticallyInstalls)
+    Section(L10n.text("Updates", language: language)) {
+      Toggle(L10n.text("Check for updates automatically", language: language), isOn: $updates.automaticallyChecks)
+      Toggle(L10n.text("Download and install updates automatically", language: language), isOn: $updates.automaticallyInstalls)
         .disabled(!updates.automaticallyChecks)
       HStack {
         Text("Screencap \(Updates.currentVersion)")
         Spacer()
-        Button(updates.actionTitle ?? "Check Now") { updates.checkOrInstall() }
+        Button(updates.actionTitle(language: language) ?? L10n.text("Check Now", language: language)) { updates.checkOrInstall() }
           .disabled(updates.actionTitle == nil && !updates.canCheck)
       }
       Text(caption).font(.caption).foregroundStyle(.secondary)
@@ -368,11 +459,13 @@ struct UpdatesSection: View {
 
   var caption: String {
     if case .ready = updates.state {
-      return "The update installs the next time your screen locks, or when you quit Screencap."
+      return L10n.text("The update installs the next time your screen locks, or when you quit Screencap.", language: language)
     }
     let installs = updates.automaticallyInstalls && updates.automaticallyChecks
-      ? "Updates install while your screen is locked." : "Screencap asks before it installs an update."
+      ? L10n.text("Updates install while your screen is locked.", language: language)
+      : L10n.text("Screencap asks before it installs an update.", language: language)
     guard let last = updates.lastCheck else { return installs }
-    return "\(installs) Last checked \(last.formatted(.relative(presentation: .named)))."
+    let when = last.formatted(Date.RelativeFormatStyle(presentation: .named).locale(L10n.locale(for: language)))
+    return L10n.format("%@ Last checked %@.", installs, when, language: language)
   }
 }
