@@ -33,10 +33,77 @@ public enum SecretScrubber {
   /// An IBAN: country, check digits and up to 30 letters and digits, maybe in groups of four.
   nonisolated(unsafe) static let iban = /\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b/
 
-  public static func scrub(_ text: String) -> (text: String, found: Bool) {
-    guard text.count >= 13 else { return (text, false) }
-    var result = text
+  /// `password: hunter2`, `api_key=…`, `Authorization: Bearer …`: a value written after a label that says it is
+  /// secret. A label before a colon takes a value only when it looks like one (`looksSecret`), so prose such as
+  /// "Reset your password: click below" stays; after `=`, as in config files and shell lines, any value goes.
+  nonisolated(unsafe) static let labelled =
+    /(?i)(^|[^A-Za-z0-9])(pass(?:word|wd|phrase|code)|pwd|secret|client[_\-]?secret|api[_\-]?key|apikey|access[_\-]?key|secret[_\-]?key|private[_\-]?key|(?:access|auth|refresh|session|bearer|id)?[_\-]?token)\b(["']?\s*)([:=：])(\s*["']?)([^\s"',;，；]+)/
+  /// `Authorization: Bearer abc…`, `Authorization: Basic …`: the scheme stays, the credential goes.
+  nonisolated(unsafe) static let authorization = /(?i)\b(authorization|proxy-authorization)(\s*[:=：]\s*)(?:(bearer|basic|token|digest)\s+)?([^\s"',;]{6,})/
+  nonisolated(unsafe) static let bearer = /(?i)\b(bearer)(\s+)([A-Za-z0-9._~+\/=\-]{12,})/
+  /// Chinese labels: 密码、口令、密钥、令牌 and one-time codes (验证码、动态码、校验码). The value is what follows the colon, or
+  /// for codes also "是"/"为" and the digits of the code, as text messages put it.
+  nonisolated(unsafe) static let chineseLabelled =
+    /(支付密码|登录密码|密码|口令|密钥|秘钥|私钥|令牌|授权码)(\s*[:：=]\s*)([\x21-\x7E]{4,})/
+  nonisolated(unsafe) static let chineseCode = /(验证码|校验码|动态码|动态密码|确认码|安全码)(\s*(?:是|为)?\s*[:：]?\s*)([0-9A-Za-z]{4,8})(?![0-9A-Za-z])/
+
+  /// Masks values that sit after a label naming them secret (see `labelled`). Returns whether any was masked.
+  static func scrubLabelled(_ text: inout String) -> Bool {
     var found = false
+    text.replace(authorization) { match in
+      guard !isAlreadyMasked(match.output.4) else { return String(match.output.0) }
+      found = true
+      return "\(match.output.1)\(match.output.2)\(match.output.3.map { "\($0) " } ?? "")\(mask)"
+    }
+    text.replace(bearer) { match in
+      guard !isAlreadyMasked(match.output.3) else { return String(match.output.0) }
+      found = true
+      return "\(match.output.1)\(match.output.2)\(mask)"
+    }
+    text.replace(labelled) { match in
+      // The label may follow an underscore (`DB_PASSWORD=`), which is kept with what comes before it.
+      let (lead, label, quote, separator, opening, value) = (match.output.1, match.output.2, match.output.3, match.output.4, match.output.5, match.output.6)
+      let isAssignment = separator == "="
+      guard !isAlreadyMasked(value), isAssignment ? value.count >= 3 : looksSecret(value) else { return String(match.output.0) }
+      found = true
+      return "\(lead)\(label)\(quote)\(separator)\(opening)\(mask)"
+    }
+    text.replace(chineseLabelled) { match in
+      guard !isAlreadyMasked(match.output.3) else { return String(match.output.0) }
+      found = true
+      return "\(match.output.1)\(match.output.2)\(mask)"
+    }
+    text.replace(chineseCode) { match in
+      // A code is digits, or letters and digits together; "验证码：发送" is a button, not a code.
+      guard match.output.3.contains(where: \.isNumber) else { return String(match.output.0) }
+      found = true
+      return "\(match.output.1)\(match.output.2)\(mask)"
+    }
+    return found
+  }
+
+  /// A value after `label:` that reads like a credential rather than a word: it has a digit or a symbol, mixes case,
+  /// or is long. Bullets and the mask itself are not secrets.
+  static func looksSecret(_ value: Substring) -> Bool {
+    // Sentence punctuation after a word ("click.") does not make it a credential.
+    var value = value
+    while let last = value.last, ".,!?)]}:".contains(last) { value = value.dropLast() }
+    guard value.count >= 4, !isAlreadyMasked(value) else { return false }
+    if value.count >= 12 { return true }
+    if value.contains(where: { $0.isNumber || (!$0.isLetter && !$0.isNumber) }) { return true }
+    return value.contains(where: \.isUppercase) && value.dropFirst().contains(where: \.isLowercase)
+      && value.dropFirst().contains(where: \.isUppercase)
+  }
+
+  static func isAlreadyMasked(_ value: Substring) -> Bool {
+    value.hasPrefix(mask) || value.allSatisfy { "•*●·.…xX-_".contains($0) }
+  }
+
+  public static func scrub(_ text: String) -> (text: String, found: Bool) {
+    var result = text
+    // Labels come first: "密码：a1b2c3" is short, and the shapes below would leave it alone.
+    var found = scrubLabelled(&result)
+    guard result.count >= 13 else { return (result, found) }
     for shape in keyShapes where result.contains(shape) {
       result.replace(shape, with: mask)
       found = true

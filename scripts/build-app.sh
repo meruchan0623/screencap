@@ -50,6 +50,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key><string>${BUNDLE_ID}</string>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleLocalizations</key><array><string>en</string><string>zh-Hans</string></array>
   <key>CFBundleName</key><string>Screencap</string>
   <key>CFBundleDisplayName</key><string>Screencap</string>
   <key>CFBundleExecutable</key><string>Screencap</string>
@@ -73,6 +75,17 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+# The UI translates itself (AppLocalization.swift); these let macOS's own strings, the permission prompts and the
+# update dialogs follow a Simplified Chinese system or the language chosen in Settings.
+mkdir -p "$APP/Contents/Resources/en.lproj" "$APP/Contents/Resources/zh-Hans.lproj"
+cat > "$APP/Contents/Resources/en.lproj/InfoPlist.strings" <<'STRINGS'
+"NSScreenCaptureUsageDescription" = "Screencap captures your screen to build your private activity timeline.";
+"NSAppleEventsUsageDescription" = "Screencap selects the page a thread was on when you jump back into it.";
+STRINGS
+cat > "$APP/Contents/Resources/zh-Hans.lproj/InfoPlist.strings" <<'STRINGS'
+"NSScreenCaptureUsageDescription" = "Screencap 会截取屏幕，在本机建立只属于你的活动时间线。";
+"NSAppleEventsUsageDescription" = "当你跳回某条线索时，Screencap 会选中它之前所在的页面。";
+STRINGS
 
 codesign --force --options runtime "$TIMESTAMP" --identifier com.screencaping.app.ocr --sign "$IDENTITY" "$APP/Contents/Helpers/screencap-ocr"
 # Inside out, as Sparkle's documentation orders it: its installer tool, its progress app, then the framework.
@@ -82,6 +95,20 @@ codesign --force --options runtime "$TIMESTAMP" --sign "$IDENTITY" "$SPARKLE"
 # The hardened runtime blocks Apple events to other apps unless the app says it sends them, and blocks them
 # silently: the send fails with -1743 and macOS shows no consent dialog at all. Resume asks a browser which tabs
 # are open, so it needs this.
+# Ad-hoc and local self-signed identities have no Team ID, so Hardened Runtime library validation would block
+# loading the embedded Sparkle.framework unless library validation is disabled.
+if [ "$IDENTITY" = "-" ] || codesign -dv "$APP/Contents/Helpers/screencap-ocr" 2>&1 | grep -q '^TeamIdentifier=not set$'; then
+cat > build/Screencap.entitlements <<'ENTITLEMENTS'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.automation.apple-events</key><true/>
+  <key>com.apple.security.cs.disable-library-validation</key><true/>
+</dict>
+</plist>
+ENTITLEMENTS
+else
 cat > build/Screencap.entitlements <<'ENTITLEMENTS'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -91,6 +118,7 @@ cat > build/Screencap.entitlements <<'ENTITLEMENTS'
 </dict>
 </plist>
 ENTITLEMENTS
+fi
 codesign --force --options runtime "$TIMESTAMP" --entitlements build/Screencap.entitlements --sign "$IDENTITY" "$APP"
 codesign --verify --deep --strict "$APP"
 echo "built $APP ($(du -sh "$APP" | cut -f1))"
