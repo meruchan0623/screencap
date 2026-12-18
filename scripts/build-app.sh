@@ -97,7 +97,9 @@ codesign --force --options runtime "$TIMESTAMP" --sign "$IDENTITY" "$SPARKLE"
 # are open, so it needs this.
 # Ad-hoc and local self-signed identities have no Team ID, so Hardened Runtime library validation would block
 # loading the embedded Sparkle.framework unless library validation is disabled.
-if [ "$IDENTITY" = "-" ] || codesign -dv "$APP/Contents/Helpers/screencap-ocr" 2>&1 | grep -q '^TeamIdentifier=not set$'; then
+# Read into a variable first: under pipefail, grep -q closing the pipe early would make the test fail.
+HELPER_SIGNATURE="$(codesign -dv "$APP/Contents/Helpers/screencap-ocr" 2>&1)"
+if [ "$IDENTITY" = "-" ] || grep -q '^TeamIdentifier=not set$' <<<"$HELPER_SIGNATURE"; then
 cat > build/Screencap.entitlements <<'ENTITLEMENTS'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
