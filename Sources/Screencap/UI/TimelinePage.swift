@@ -1,47 +1,45 @@
 import ScreencapCore
 import SwiftUI
 
-/// The day as threads side by side, on a page of its own: how it is drawn is set at the top (zoom, how many threads
-/// get a column, how close a thread's activities must be to draw as one), the column titles stay pinned, and the
-/// settings are remembered.
+/// The day as horizontal thread swimlanes, on a page of its own: zoom, row count and merge threshold sit at the top
+/// (remembered across sessions), the timeline fills the viewport with a top minimap and pinned axes, and today's
+/// unsorted tail sits below as a compact collapsible horizontal strip.
 struct TimelinePage: View {
   @Bindable var model: AppModel
   @AppStorage("timeline.zoom") private var zoom = 2.2
-  @AppStorage("timeline.columns") private var columns = 6
+  @AppStorage("timeline.columns") private var rows = 6
   @AppStorage("timeline.merge") private var merge = 5.0
-  @State private var position = ScrollPosition(edge: .top)
+  @State private var jumpToLatestToken = 0
 
-  var options: TimelineOptions { TimelineOptions(zoom: zoom, columns: columns, mergeMinutes: merge) }
+  var options: TimelineOptions { TimelineOptions(zoom: zoom, rows: rows, mergeMinutes: merge) }
 
   var body: some View {
-    ScrollView {
-      LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-        if model.timeline.items.isEmpty {
+    if model.timeline.items.isEmpty {
+      ScrollView {
+        VStack(alignment: .leading, spacing: 0) {
           if model.unsortedStretches.isEmpty {
             EmptyDayNote(model: model).padding(.top, 28)
           } else {
             UnsortedTimeline(model: model, stretches: model.unsortedStretches, showsIntro: true).padding(.top, 22)
           }
-        } else {
-          controls.padding(.top, 20).padding(.bottom, 6)
-          Section {
-            ParallelTimeline(model: model, options: options).padding(.top, 6)
-          } header: {
-            ParallelTimeline.Header(model: model, options: options)
-              .padding(.top, 10).padding(.bottom, 8)
-              .background(Theme.page)
-              .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
-          }
-          if !pendingTail.isEmpty {
-            UnsortedTimeline(model: model, stretches: pendingTail, showsIntro: false).padding(.top, 28)
-          }
+        }
+        .padding(.horizontal, 24).padding(.bottom, 36)
+      }
+      .scrollContentBackground(.hidden)
+    } else {
+      VStack(alignment: .leading, spacing: 10) {
+        controls
+        ParallelTimeline(model: model, options: options, jumpToLatestToken: jumpToLatestToken)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+        if !pendingTail.isEmpty {
+          PendingTailBar(model: model, stretches: pendingTail)
         }
       }
-      .padding(.horizontal, 40).padding(.bottom, 44)
+      .padding(.horizontal, 24)
+      .padding(.top, 16)
+      .padding(.bottom, 18)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
-    .scrollPosition($position)
-    .scrollContentBackground(.hidden)
-    .onChange(of: model.day) { position.scrollTo(edge: .top) }
   }
 
   /// Today's captures after its last activity, which understanding has not reached yet.
@@ -54,23 +52,196 @@ struct TimelinePage: View {
   }
 
   var controls: some View {
-    HStack(spacing: 18) {
-      Text(durationText(model.timeline.activeMinutes)).font(.mono(13)).foregroundStyle(Theme.ink4)
-      Spacer()
-      setting(L10n.text("Zoom"), selection: $zoom, options: [(1.2, L10n.text("Day")), (2.2, L10n.text("Hours")), (4.0, L10n.text("Minutes"))])
-      setting(L10n.text("Columns"), selection: $columns, options: [(4, "4"), (6, "6"), (8, "8")])
-      setting(L10n.text("Join gaps under"), selection: $merge, options: [(0.0, L10n.text("Off")), (2.0, "2m"), (5.0, "5m"), (15.0, "15m")])
+    HStack(spacing: 10) {
+      Text(durationText(model.timeline.activeMinutes))
+        .font(.mono(13))
+        .foregroundStyle(Theme.ink4)
+        .fixedSize()
+      Spacer(minLength: 8)
+      HStack(spacing: 6) {
+        Text(L10n.text("Zoom"))
+          .font(.ui(12))
+          .foregroundStyle(Theme.ink5)
+          .lineLimit(1)
+          .fixedSize()
+        Picker(L10n.text("Zoom"), selection: $zoom) {
+          Text(L10n.text("Day")).tag(1.2)
+          Text(L10n.text("Hours")).tag(2.2)
+          Text(L10n.text("Minutes")).tag(4.0)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+      }
+      Menu {
+        ForEach([4, 6, 8, 0], id: \.self) { count in
+          Button {
+            rows = count
+          } label: {
+            HStack {
+              Text(count == 0 ? L10n.text("All") : "\(count)")
+              if rows == count { Image(systemName: "checkmark") }
+            }
+          }
+        }
+      } label: {
+        HStack(spacing: 5) {
+          Text(L10n.text("Rows"))
+            .foregroundStyle(Theme.ink5)
+          Text(rows == 0 ? L10n.text("All") : "\(rows)")
+            .foregroundStyle(Theme.ink2)
+        }
+      }
+      .menuStyle(.button)
+      .buttonStyle(OutlinePillStyle())
+      .fixedSize()
+
+      Menu {
+        ForEach([(0.0, L10n.text("Off")), (2.0, "2m"), (5.0, "5m"), (15.0, "15m")], id: \.0) { value, label in
+          Button {
+            merge = value
+          } label: {
+            HStack {
+              Text(label)
+              if merge == value { Image(systemName: "checkmark") }
+            }
+          }
+        }
+      } label: {
+        HStack(spacing: 5) {
+          Text(L10n.text("Merge"))
+            .foregroundStyle(Theme.ink5)
+          Text(mergeLabel(merge))
+            .foregroundStyle(Theme.ink2)
+        }
+      }
+      .menuStyle(.button)
+      .buttonStyle(OutlinePillStyle())
+      .fixedSize()
+      .help(L10n.text("Join gaps under"))
+
+      if model.isToday {
+        Button {
+          jumpToLatestToken += 1
+        } label: {
+          HStack(spacing: 4) {
+            Image(systemName: "arrow.right.to.line")
+              .font(.system(size: 10.5, weight: .semibold))
+            Text(L10n.text("Now"))
+          }
+        }
+        .buttonStyle(PillStyle(height: 28))
+        .fixedSize()
+        .help(L10n.text("Jump to latest"))
+      }
     }
   }
 
-  func setting<Value: Hashable>(_ label: String, selection: Binding<Value>, options: [(Value, String)]) -> some View {
-    HStack(spacing: 8) {
-      Text(label).font(.ui(12)).foregroundStyle(Theme.ink5).lineLimit(1).fixedSize()
-      Picker(label, selection: selection) {
-        ForEach(options, id: \.0) { value, name in Text(name).tag(value) }
+  private func mergeLabel(_ minutes: Double) -> String {
+    minutes <= 0 ? L10n.text("Off") : "\(Int(minutes))m"
+  }
+}
+
+/// Compact collapsible horizontal strip for today's captures that have not been sorted into activities yet.
+private struct PendingTailBar: View {
+  let model: AppModel
+  let stretches: [CaptureStretch]
+  @AppStorage("timeline.pendingExpanded") private var expanded = true
+  @State private var inspected: Capture?
+
+  private var totalMinutes: Double {
+    stretches.reduce(0) { $0 + $1.minutes }
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Button {
+        withAnimation(Theme.easeOut) { expanded.toggle() }
+      } label: {
+        HStack(spacing: 8) {
+          Image(systemName: expanded ? "chevron.down" : "chevron.right")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(Theme.ink5)
+            .frame(width: 12)
+          Text(L10n.text("Not sorted yet"))
+            .font(.ui(12.5, .medium))
+            .foregroundStyle(Theme.ink2)
+          Text("\(stretches.count)")
+            .font(.mono(10.5, .medium))
+            .foregroundStyle(Theme.ink4)
+            .padding(.horizontal, 6)
+            .frame(height: 18)
+            .background(Capsule().fill(Theme.wash))
+          Text(model.sortingStatus)
+            .font(.ui(11.5))
+            .foregroundStyle(Theme.ink5)
+            .lineLimit(1)
+            .truncationMode(.tail)
+          Spacer(minLength: 8)
+          Text(totalMinutes < 0.5 ? "<1m" : durationText(totalMinutes))
+            .font(.mono(11.5))
+            .foregroundStyle(Theme.ink4)
+        }
+        .contentShape(Rectangle())
       }
-      .pickerStyle(.segmented).labelsHidden().fixedSize()
+      .buttonStyle(.plain)
+
+      if expanded {
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 8) {
+            ForEach(stretches) { stretch in
+              PendingStretchCard(model: model, stretch: stretch)
+                .onTapGesture { inspected = stretch.representative }
+            }
+          }
+          .padding(.vertical, 1)
+        }
+      }
     }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 9)
+    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.wash.opacity(0.6)))
+    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline))
+    .sheet(item: $inspected) { capture in OCRTextModal(database: model.database, capture: capture) }
+  }
+}
+
+private struct PendingStretchCard: View {
+  let model: AppModel
+  let stretch: CaptureStretch
+  @State private var hovering = false
+
+  var body: some View {
+    HStack(spacing: 9) {
+      PlaceGlyph(model: model, bundleID: stretch.bundleID, host: stretch.host, size: 18)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(stretch.title)
+          .font(.ui(12, .medium))
+          .foregroundStyle(Theme.ink2)
+          .lineLimit(1)
+        HStack(spacing: 6) {
+          Text("\(clockText(stretch.start))–\(clockText(stretch.end))")
+            .font(.mono(10.5))
+            .foregroundStyle(Theme.ink5)
+          Text("·")
+            .font(.ui(10.5))
+            .foregroundStyle(Theme.ink6)
+          Text(stretch.minutes < 0.5 ? "<1m" : durationText(stretch.minutes))
+            .font(.mono(10.5))
+            .foregroundStyle(Theme.ink4)
+        }
+        .lineLimit(1)
+      }
+    }
+    .padding(.horizontal, 10)
+    .padding(.vertical, 7)
+    .frame(width: 212, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(hovering ? Theme.washHover : Theme.page))
+    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.hairline))
+    .contentShape(Rectangle())
+    .onHover { hovering = $0 }
+    .animation(Theme.hover, value: hovering)
+    .help(L10n.text("Show the screen's text"))
   }
 }
 

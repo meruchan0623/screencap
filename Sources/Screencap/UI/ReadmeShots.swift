@@ -113,21 +113,25 @@ private struct TitleBar: View {
         }
         .padding(3).background(Capsule().fill(Theme.wash))
       }
-      HStack(spacing: 8) {
-        Image(systemName: "magnifyingglass").font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.ink4)
-        if model.query.isEmpty {
-          Text(model.section == .canvas ? "Find on this day" : "Search everything you have seen").font(.ui(13.5)).foregroundStyle(Theme.ink5)
-          Spacer()
-          Text("⌘F").font(.mono(10.5, .semibold)).foregroundStyle(Theme.ink6)
-        } else {
-          Text(model.query).font(.ui(13.5)).foregroundStyle(Theme.ink)
-          Spacer()
-          if model.section == .canvas { Text("All days").font(.ui(12, .medium)).foregroundStyle(Theme.ink4) }
-          Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.ink6)
+      // The search box with the settings gear beside it, centred together as in the real toolbar.
+      HStack(spacing: MainView.gearGap) {
+        HStack(spacing: 8) {
+          Image(systemName: "magnifyingglass").font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.ink4)
+          if model.query.isEmpty {
+            Text(model.section == .canvas ? "Find on this day" : "Search everything you have seen").font(.ui(13.5)).foregroundStyle(Theme.ink5)
+            Spacer()
+            Text("⌘F").font(.mono(10.5, .semibold)).foregroundStyle(Theme.ink6)
+          } else {
+            Text(model.query).font(.ui(13.5)).foregroundStyle(Theme.ink)
+            Spacer()
+            if model.section == .canvas { Text("All days").font(.ui(12, .medium)).foregroundStyle(Theme.ink4) }
+            Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.ink6)
+          }
         }
+        .padding(.leading, 14).padding(.trailing, 10).frame(width: width, height: 34)
+        .background(Capsule().fill(Theme.wash))
+        RoundIconButton(systemName: "gearshape", size: MainView.gearSize) {}
       }
-      .padding(.leading, 14).padding(.trailing, 10).frame(width: width, height: 34)
-      .background(Capsule().fill(Theme.wash))
     }
     .padding(.horizontal, 18).frame(height: 52)
     .background(Theme.page)

@@ -27,6 +27,9 @@ enum SnapshotRunner {
     model.canvas.setStacked(false)
 
     model.section = .day
+    // At the narrowest the window goes, the day, the search box with its gear and the pages still fit in one row.
+    // First, so the frame the window keeps in defaults ends at the usual size.
+    await renderWindow(model: model, size: CGSize(width: 980, height: 560), to: directory.appendingPathComponent("window-narrow.png"))
     await renderWindow(model: model, size: size, to: directory.appendingPathComponent("window.png"))
     await render(MainView(model: model), size: size, to: directory.appendingPathComponent("day.png"))
     await render(DayView(model: model, startY: 900), size: size, to: directory.appendingPathComponent("day-scrolled.png"))
@@ -35,7 +38,7 @@ enum SnapshotRunner {
     model.section = .timeline
     await render(MainView(model: model), size: size, to: directory.appendingPathComponent("timeline.png"))
     await render(MainView(model: model), size: size, to: directory.appendingPathComponent("timeline-dark.png"), dark: true)
-    await render(TimelinePage(model: model), size: CGSize(width: 1180, height: 2600), to: directory.appendingPathComponent("timeline-full.png"))
+    await render(TimelinePage(model: model), size: CGSize(width: 2400, height: 780), to: directory.appendingPathComponent("timeline-full.png"))
     model.section = .day
 
     if busiest.count > 1, let activity = model.timeline.items.compactMap({ item -> Activity? in
@@ -48,7 +51,25 @@ enum SnapshotRunner {
     }
 
     await render(DayPicker(model: model) { _ in }, size: CGSize(width: 268, height: 330), to: directory.appendingPathComponent("day-picker.png"))
-    await render(SettingsView(model: model) {}, size: CGSize(width: 520, height: 760), to: directory.appendingPathComponent("settings.png"), dark: true)
+    await renderSettingsWindow(model: model, to: directory.appendingPathComponent("settings-window.png"))
+    // Each settings pane, taller than the window so more of the longer forms shows.
+    let settings = SettingsState(store: model.settings)
+    for pane in SettingsPane.allCases {
+      await render(
+        SettingsPaneView(pane: pane, model: model, state: settings),
+        size: CGSize(width: SettingsWindowController.defaultSize.width, height: 900),
+        to: directory.appendingPathComponent("settings-\(pane.rawValue).png"), dark: true)
+    }
+    // The Models pane with a model service turned on: its longest form, at full length.
+    var analysis = settings.settings.analysis
+    analysis.enabled = true
+    let modelsOn = Form {
+      ModelsSection(
+        model: model, analysis: .constant(analysis), textOnly: settings.settings.textOnlyMode, language: settings.settings.language)
+    }
+    await render(
+      modelsOn.formStyle(.grouped), size: CGSize(width: SettingsWindowController.defaultSize.width, height: 1700),
+      to: directory.appendingPathComponent("settings-models-on.png"), dark: true)
     for step in OnboardingView.Step.allCases {
       await render(
         OnboardingView(step: step, finish: {}), size: CGSize(width: 560, height: 520),
@@ -131,6 +152,20 @@ enum SnapshotRunner {
     guard let window = controller.window, let frame = window.contentView?.superview else { return }
     window.appearance = NSAppearance(named: .aqua)
     window.setContentSize(size)
+    frame.layoutSubtreeIfNeeded()
+    try? await Task.sleep(for: .seconds(2.5))
+    frame.layoutSubtreeIfNeeded()
+    guard let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) else { return }
+    frame.cacheDisplay(in: frame.bounds, to: rep)
+    try? rep.representation(using: .png, properties: [:])?.write(to: url)
+    print("snapshot \(url.lastPathComponent)")
+  }
+
+  /// The settings window with its toolbar of panes, drawn without ever being shown, on the pane it opens on.
+  static func renderSettingsWindow(model: AppModel, to url: URL) async {
+    let controller = SettingsWindowController(model: model) {}
+    guard let window = controller.window, let frame = window.contentView?.superview else { return }
+    window.appearance = NSAppearance(named: .darkAqua)
     frame.layoutSubtreeIfNeeded()
     try? await Task.sleep(for: .seconds(2.5))
     frame.layoutSubtreeIfNeeded()

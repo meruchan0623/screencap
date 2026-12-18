@@ -547,14 +547,16 @@ enum CanvasStory {
       }
     }
 
-    /// The pointer in the timeline's own coordinates, from `TimelinePage`'s layout: 40-point margins, and above the
-    /// timeline the settings row (20, 24, 6) and the pinned column titles (10, 78, 8, 6).
+    /// The pointer in the timeline canvas's own coordinates, from `TimelinePage`'s horizontal layout: 24-point
+    /// margin + 168-point thread column on the left, and above the canvas: top padding (16), controls (28),
+    /// spacing (10), minimap (20), spacing (10), and pinned time axis (28).
     private var timelinePoint: CGPoint? {
-      let point = CGPoint(x: pointer.x - 40, y: pointer.y - bar - timelineTop)
+      let point = CGPoint(x: pointer.x - timelineLead, y: pointer.y - bar - timelineTop)
       return point.x > 0 && point.y > 0 ? point : nil
     }
 
-    private let timelineTop: CGFloat = 152
+    private let timelineLead: CGFloat = 192
+    private let timelineTop: CGFloat = 112
 
     func finish() throws {
       let group = DispatchGroup()
