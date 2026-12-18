@@ -1,258 +1,210 @@
 import AppKit
 import Carbon
-import Combine
 import ScreencapCore
 import ServiceManagement
 import SwiftUI
 
-/// Only what operating capture, understanding (with the person's own model service) and the backup needs.
-struct SettingsView: View {
-  let model: AppModel
-  var onChange: () -> Void
-  @State private var settings: ScreencapCore.Settings
-  @State private var backupSecret = ""
-  @State private var newExclusion = ""
-  @State private var newDomain = ""
-  @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
-  @State private var recoveryMessage: String?
-  @State private var recoveryText = ""
-  @State private var hasBackupKey = (try? BackupKeyStore.load()) != nil
-  @State private var hasBackupSecret = Keychain.read(.backupSecretKey) != nil
-  @State private var checkMessage: String?
-  @State private var isChecking = false
-  @State private var shownRecoveryKey: String?
+/// The settings window's panes, in toolbar order. `rawValue` names the pane in defaults and snapshot files.
+enum SettingsPane: String, CaseIterable {
+  case general, capture, privacy, storage, models, agents, resume, backup
 
-  init(model: AppModel, onChange: @escaping () -> Void) {
-    self.model = model
-    self.onChange = onChange
-    _settings = State(initialValue: model.settings.current)
+  /// The English name, which is also the key of its translation.
+  var title: String {
+    switch self {
+    case .general: "General"
+    case .capture: "Capture"
+    case .privacy: "Privacy"
+    case .storage: "Storage"
+    case .models: "Models"
+    case .agents: "AI Agents"
+    case .resume: "Resume"
+    case .backup: "Backup"
+    }
   }
+
+  func title(in language: AppLanguage) -> String { L10n.text(title, language: language) }
+
+  /// The SF Symbol on its toolbar tab.
+  var symbol: String {
+    switch self {
+    case .general: "gearshape"
+    case .capture: "camera.viewfinder"
+    case .privacy: "hand.raised"
+    case .storage: "internaldrive"
+    case .models: "brain"
+    case .agents: "sparkles"
+    case .resume: "arrow.uturn.backward.circle"
+    case .backup: "externaldrive"
+    }
+  }
+}
+
+/// One pane of the settings window: a grouped form over the settings every pane shares.
+struct SettingsPaneView: View {
+  let pane: SettingsPane
+  let model: AppModel
+  @Bindable var state: SettingsState
 
   var body: some View {
-    let lang = settings.language
+    let lang = state.settings.language
     Form {
-      Section(L10n.text("Appearance", language: lang)) {
-        Picker(L10n.text("Theme", language: lang), selection: $settings.appearance) {
-          ForEach(Appearance.allCases, id: \.self) { Text(L10n.appearanceTitle($0, in: lang)).tag($0) }
-        }
-        .pickerStyle(.segmented)
-        Picker(L10n.text("Language", language: lang), selection: $settings.language) {
-          ForEach(AppLanguage.allCases, id: \.self) { Text(L10n.languageOptionTitle($0, in: lang)).tag($0) }
-        }
-        .pickerStyle(.segmented)
-        Toggle(L10n.text("Show site icons", language: lang), isOn: $settings.fetchesSiteIcons)
-        Text(L10n.text("Each site's icon is fetched once from the site itself, so that site sees one request from your Mac. Off shows the browser's icon.", language: lang))
-          .font(.caption).foregroundStyle(.secondary)
+      switch pane {
+      case .general:
+        GeneralPane(model: model, state: state)
+      case .capture:
+        CapturePane(state: state)
+      case .privacy:
+        PrivacyPane(model: model, state: state)
+      case .storage:
+        RetentionSection(
+          retention: $state.settings.retention, analysis: $state.settings.analysis, textOnly: $state.settings.textOnlyMode,
+          language: lang, location: model.location)
+      case .models:
+        ModelsSection(model: model, analysis: $state.settings.analysis, textOnly: state.settings.textOnlyMode, language: lang)
+      case .agents:
+        AgentsSection(access: $state.settings.agents, location: model.location, language: lang)
+      case .resume:
+        ResumeSection(database: model.database, location: model.location, language: lang, resume: $state.settings.resume)
+      case .backup:
+        BackupSection(model: model, backup: $state.settings.backup, language: lang)
       }
-      ModelsSection(model: model, analysis: $settings.analysis, textOnly: $settings.textOnlyMode, language: lang)
-      Section(L10n.text("Capture", language: lang)) {
-        Picker(L10n.text("Capture interval", language: lang), selection: $settings.captureInterval) {
-          ForEach(intervalOptions, id: \.self) { seconds in
-            Text(L10n.intervalTitle(seconds, in: lang)).tag(seconds)
-          }
-        }
-        Text(L10n.text("Maximum time between captures when the screen and input are quiet. Activity changes still capture sooner.", language: lang))
-          .font(.caption).foregroundStyle(.secondary)
-        Toggle(L10n.text("Open at login", language: lang), isOn: $launchAtLogin)
-          .onChange(of: launchAtLogin) { _, enabled in
-            do { if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch {
-              launchAtLogin = SMAppService.mainApp.status == .enabled
-            }
-          }
-        Text(L10n.text("Captures older than 14 days are deleted from this Mac, with their screenshots and screen text. Activities and threads stay.", language: lang))
-          .font(.caption).foregroundStyle(.secondary)
-        LabeledContent(L10n.text("Never capture", language: lang), value: L10n.text("Password managers and their web vaults, private browser windows", language: lang))
-        Text(L10n.text("Screencap knows the common password managers. If yours is missing, add it here.", language: lang))
-          .font(.caption).foregroundStyle(.secondary)
-        ForEach(settings.excludedBundleIDs, id: \.self) { bundleID in
-          HStack {
-            Text(bundleID)
-            Spacer()
-            Button(L10n.text("Remove", language: lang)) { settings.excludedBundleIDs.removeAll { $0 == bundleID } }
-          }
-        }
-        HStack {
-          Picker(L10n.text("Exclude an app", language: lang), selection: $newExclusion) {
-            Text(L10n.text("Choose a running app", language: lang)).tag("")
-            ForEach(runningApps, id: \.self) { Text($0).tag($0) }
-          }
-          Button(L10n.text("Add", language: lang)) {
-            if !newExclusion.isEmpty, !settings.excludedBundleIDs.contains(newExclusion) { settings.excludedBundleIDs.append(newExclusion) }
-            newExclusion = ""
-          }
-          .disabled(newExclusion.isEmpty)
-        }
-        ForEach(settings.excludedDomains, id: \.self) { domain in
-          HStack {
-            Text(domain)
-            Spacer()
-            Button(L10n.text("Remove", language: lang)) { settings.excludedDomains.removeAll { $0 == domain } }
-          }
-        }
-        HStack {
-          TextField(L10n.text("Exclude a site", language: lang), text: $newDomain, prompt: Text("example.com"))
-            .onSubmit(addDomain)
-          Button(L10n.text("Add", language: lang), action: addDomain)
-            .disabled(CaptureGate.normalizedDomain(newDomain) == nil)
-        }
-        Text(L10n.text("Nothing is captured while one of these sites, or a subdomain of it, is the page in front. The browser is still captured on other sites.", language: lang))
-          .font(.caption).foregroundStyle(.secondary)
-        BlockedTodayRow(database: model.database, language: lang)
-      }
-      AgentsSection(access: $settings.agents, location: model.location, language: lang)
-      Section(L10n.text("Backup", language: lang)) {
-        Toggle(L10n.text("Back up to your own storage", language: lang), isOn: $settings.backup.isEnabled)
-        Picker(L10n.text("Provider", language: lang), selection: $settings.backup.provider) {
-          ForEach(BackupProvider.allCases, id: \.self) { Text(L10n.backupProviderTitle($0, in: lang)).tag($0) }
-        }
-        switch settings.backup.provider {
-        case .amazonS3:
-          TextField(L10n.text("Region", language: lang), text: $settings.backup.region, prompt: Text("eu-central-1"))
-        case .cloudflareR2:
-          TextField(L10n.text("Account ID", language: lang), text: $settings.backup.accountID, prompt: Text(L10n.text("From the R2 overview page", language: lang)))
-        case .backblazeB2:
-          TextField(L10n.text("Region", language: lang), text: $settings.backup.region, prompt: Text("us-west-004"))
-        case .other:
-          TextField(L10n.text("Endpoint", language: lang), text: $settings.backup.endpoint, prompt: Text("https://s3.example.com"))
-          TextField(L10n.text("Region", language: lang), text: $settings.backup.region, prompt: Text("us-east-1"))
-        }
-        TextField(L10n.text("Bucket", language: lang), text: $settings.backup.bucket)
-        TextField(L10n.text("Access key ID", language: lang), text: $settings.backup.accessKeyID)
-        HStack {
-          SecureField(L10n.text(hasBackupSecret ? "Secret saved in the Keychain" : "Secret access key", language: lang), text: $backupSecret)
-          Button(L10n.text("Save", language: lang)) {
-            guard Keychain.write(Data(backupSecret.utf8), for: .backupSecretKey) else {
-              checkMessage = L10n.text("The Keychain refused the secret; nothing was saved.", language: lang)
-              return
-            }
-            backupSecret = ""
-            hasBackupSecret = true
-          }
-          .disabled(backupSecret.isEmpty)
-        }
-        HStack {
-          Button(L10n.text(isChecking ? "Checking…" : "Check connection", language: lang)) {
-            isChecking = true
-            let backup = settings.backup
-            Task {
-              checkMessage = L10n.text(await BackupDriver.check(backup), language: lang)
-              isChecking = false
-            }
-          }
-          .disabled(isChecking)
-          if let checkMessage { Text(checkMessage).font(.caption).foregroundStyle(.secondary) }
-        }
-        if hasBackupKey {
-          if let shownRecoveryKey {
-            Text(shownRecoveryKey).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-            HStack {
-              Button(L10n.text("Copy", language: lang)) { copyConcealed(shownRecoveryKey) }
-              Button(L10n.text("Hide", language: lang)) { self.shownRecoveryKey = nil }
-            }
-          } else {
-            Button(L10n.text("Show recovery key", language: lang)) { showRecoveryKey() }
-          }
-        } else {
-          HStack {
-            SecureField(L10n.text("Recovery key of an existing backup", language: lang), text: $recoveryText)
-            Button(L10n.text("Use", language: lang)) { useRecoveryKey() }.disabled(BackupKey(recoveryText: recoveryText) == nil)
-          }
-        }
-        if let recoveryMessage { Text(recoveryMessage).font(.caption).foregroundStyle(.secondary) }
-        Text(
-          L10n.text("Screenshots and history are encrypted on this Mac before upload, so the provider sees only object names, which carry dates, their sizes and upload times. The first backup into an empty bucket makes the key. Copy its recovery key into your password manager: another Mac needs it to read or continue the backup, and without it nobody can read the backup.", language: lang)
-        )
-        .font(.caption).foregroundStyle(.secondary)
-        if let problem = model.backup?.lastError {
-          Text(L10n.format("Last problem: %@", problem, language: lang)).font(.caption).foregroundStyle(.red)
-        } else if settings.backup.isEnabled, let last = model.backup?.lastBackup {
-          Text(L10n.format("Up to date as of %@", last.formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(L10n.locale(for: lang))), language: lang)).font(.caption).foregroundStyle(.secondary)
-        }
-      }
-      ResumeSection(database: model.database, location: model.location, language: lang, resume: $settings.resume)
-      if let updates = model.updates { UpdatesSection(updates: updates, language: lang) }
     }
     .formStyle(.grouped)
-    .frame(minWidth: 520, maxWidth: .infinity, minHeight: 420, maxHeight: .infinity)
-    .onChange(of: settings) { old, value in
-      guard value != model.settings.current else { return }
-      model.settings.update { $0 = value }
-      if old.language != value.language {
-        LanguageState.shared.set(value.language)
-        L10n.apply(toBundle: value.language)
+  }
+}
+
+/// How the app looks and speaks, whether it opens at login, and updates.
+private struct GeneralPane: View {
+  let model: AppModel
+  @Bindable var state: SettingsState
+  @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+
+  var body: some View {
+    let lang = state.settings.language
+    Section(L10n.text("Appearance", language: lang)) {
+      Picker(L10n.text("Theme", language: lang), selection: $state.settings.appearance) {
+        ForEach(Appearance.allCases, id: \.self) { Text(L10n.appearanceTitle($0, in: lang)).tag($0) }
       }
-      onChange()
+      .pickerStyle(.segmented)
+      Picker(L10n.text("Language", language: lang), selection: $state.settings.language) {
+        ForEach(AppLanguage.allCases, id: \.self) { Text(L10n.languageOptionTitle($0, in: lang)).tag($0) }
+      }
+      .pickerStyle(.segmented)
+      Toggle(L10n.text("Show site icons", language: lang), isOn: $state.settings.fetchesSiteIcons)
+      caption("Each site's icon is fetched once from the site itself, so that site sees one request from your Mac. Off shows the browser's icon.", lang)
     }
-    // Any defaults write in the process posts this, window frames included, so it only rereads the settings.
-    // Posted on whichever thread wrote (Sparkle writes from its own), so it is brought to the main thread first.
-    .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).receive(on: DispatchQueue.main)) { _ in
-      syncFromStore()
+    Section(L10n.text("Startup", language: lang)) {
+      Toggle(L10n.text("Open at login", language: lang), isOn: $launchAtLogin)
+        .onChange(of: launchAtLogin) { _, enabled in
+          do { if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch {
+            launchAtLogin = SMAppService.mainApp.status == .enabled
+          }
+        }
+      caption("Screencap opens in the menu bar when you log in to this Mac, and starts capturing.", lang)
     }
-    // Coming back to the window also rereads the Keychain, where onboarding may have saved a key meanwhile.
-    .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
-      syncFromStore(keychain: true)
-    }
+    if let updates = model.updates { UpdatesSection(updates: updates, language: lang) }
   }
+}
 
-  private func syncFromStore(keychain: Bool = false) {
-    let latest = model.settings.current
-    if settings != latest {
-      settings = latest
+/// How often a screenshot is taken when nothing on screen changes.
+private struct CapturePane: View {
+  @Bindable var state: SettingsState
+
+  var body: some View {
+    let lang = state.settings.language
+    Section(L10n.text("When to capture", language: lang)) {
+      Picker(L10n.text("Capture interval", language: lang), selection: $state.settings.captureInterval) {
+        ForEach(intervalOptions, id: \.self) { seconds in
+          Text(L10n.intervalTitle(seconds, in: lang)).tag(seconds)
+        }
+      }
+      caption("Maximum time between captures when the screen and input are quiet. Activity changes still capture sooner.", lang)
     }
-    guard keychain else { return }
-    let storedHasSecret = Keychain.read(.backupSecretKey) != nil
-    if hasBackupSecret != storedHasSecret {
-      hasBackupSecret = storedHasSecret
-    }
-  }
-
-  private func addDomain() {
-    settings.excludeDomain(newDomain)
-    newDomain = ""
-  }
-
-  var runningApps: [String] {
-    NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.bundleIdentifier).sorted()
   }
 
   private var intervalOptions: [Double] {
     let presets: [Double] = [10, 15, 30, 60, 120, 300]
-    if presets.contains(settings.captureInterval) { return presets }
-    return (presets + [settings.captureInterval]).sorted()
+    let current = state.settings.captureInterval
+    if presets.contains(current) { return presets }
+    return (presets + [current]).sorted()
   }
+}
 
-  /// Shows the recovery key in this window, which Screencap never captures. It is never written to a file, which a
-  /// synced folder could copy.
-  func showRecoveryKey() {
-    do {
-      shownRecoveryKey = try BackupKeyStore.load()?.recoveryText
-    } catch {
-      recoveryMessage = String(describing: error)
+/// What is never captured, the apps and sites the person leaves out, and how many captures were left out today.
+private struct PrivacyPane: View {
+  let model: AppModel
+  @Bindable var state: SettingsState
+  @State private var newExclusion = ""
+  @State private var newDomain = ""
+
+  var body: some View {
+    let lang = state.settings.language
+    Section(L10n.text("Never captured", language: lang)) {
+      Text(
+        L10n.text(
+          "Password managers and their web vaults, password pages, private browser windows, password fields, the locked screen and Screencap's own windows.",
+          language: lang))
+    }
+    Section(L10n.text("Apps to skip", language: lang)) {
+      ForEach(state.settings.excludedBundleIDs, id: \.self) { bundleID in
+        HStack {
+          Text(bundleID)
+          Spacer()
+          Button(L10n.text("Remove", language: lang)) { state.settings.excludedBundleIDs.removeAll { $0 == bundleID } }
+        }
+      }
+      HStack {
+        Picker(L10n.text("Exclude an app", language: lang), selection: $newExclusion) {
+          Text(L10n.text("Choose a running app", language: lang)).tag("")
+          ForEach(runningApps, id: \.self) { Text($0).tag($0) }
+        }
+        Button(L10n.text("Add", language: lang)) {
+          if !newExclusion.isEmpty, !state.settings.excludedBundleIDs.contains(newExclusion) {
+            state.settings.excludedBundleIDs.append(newExclusion)
+          }
+          newExclusion = ""
+        }
+        .disabled(newExclusion.isEmpty)
+      }
+      caption("Nothing is captured while one of these apps is in front, and its windows are left out of other screenshots.", lang)
+      caption("Screencap knows the common password managers. If yours is missing, add it here.", lang)
+    }
+    Section(L10n.text("Sites to skip", language: lang)) {
+      ForEach(state.settings.excludedDomains, id: \.self) { domain in
+        HStack {
+          Text(domain)
+          Spacer()
+          Button(L10n.text("Remove", language: lang)) { state.settings.excludedDomains.removeAll { $0 == domain } }
+        }
+      }
+      HStack {
+        TextField(L10n.text("Exclude a site", language: lang), text: $newDomain, prompt: Text("example.com"))
+          .onSubmit(addDomain)
+        Button(L10n.text("Add", language: lang), action: addDomain)
+          .disabled(CaptureGate.normalizedDomain(newDomain) == nil)
+      }
+      caption(
+        "Nothing is captured while one of these sites, or a subdomain of it, is the page in front. The browser is still captured on other sites.",
+        lang)
+    }
+    Section(L10n.text("Today", language: lang)) {
+      BlockedTodayRow(database: model.database, language: lang)
     }
   }
 
-  /// Copies text marked concealed, so clipboard managers that honour the mark keep no copy.
-  func copyConcealed(_ text: String) {
-    let pasteboard = NSPasteboard.general
-    let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
-    pasteboard.declareTypes([.string, concealed], owner: nil)
-    pasteboard.setString(text, forType: .string)
-    pasteboard.setString("", forType: concealed)
-    recoveryMessage = L10n.text("Copied. Paste it into your password manager.", language: settings.language)
+  private func addDomain() {
+    state.settings.excludeDomain(newDomain)
+    newDomain = ""
   }
 
-  /// Keeps backing up into a bucket made on another Mac, with the key it was sealed with.
-  func useRecoveryKey() {
-    guard let key = BackupKey(recoveryText: recoveryText) else { return }
-    do {
-      try BackupKeyStore.save(key)
-      recoveryText = ""
-      hasBackupKey = true
-      recoveryMessage = L10n.text("Saved in the Keychain.", language: settings.language)
-    } catch {
-      recoveryMessage = String(describing: error)
-    }
+  private var runningApps: [String] {
+    NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.bundleIdentifier).sorted()
   }
+}
+
+/// A grey line under a setting saying what it does.
+private func caption(_ english: String, _ language: AppLanguage) -> some View {
+  Text(L10n.text(english, language: language)).font(.caption).foregroundStyle(.secondary)
 }
 
 /// How many captures were kept out today and why (`AppDatabase.blockedCaptures`), so a quiet day can be told from
@@ -302,7 +254,6 @@ enum BlockedTally {
   }
 }
 
-/// Sparkle's two switches, the running version and a way to check now.
 /// Resume: what opens it, and which browsers it may ask about their tabs.
 struct ResumeSection: View {
   let database: AppDatabase
@@ -438,6 +389,7 @@ struct ResumeSection: View {
   }
 }
 
+/// Sparkle's two switches, the running version and a way to check now.
 struct UpdatesSection: View {
   @Bindable var updates: Updates
   let language: AppLanguage

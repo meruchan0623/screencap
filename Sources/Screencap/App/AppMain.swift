@@ -38,7 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var resumePalette: ResumePaletteController!
   private var resumeUpkeep: ResumeUpkeep!
   private var mainWindow: MainWindowController?
-  private var settingsWindow: NSWindow?
+  private var settingsWindow: SettingsWindowController?
   private var onboardingWindow: NSWindow?
   private var refreshTimer: Timer?
   private var backup: BackupDriver?
@@ -98,6 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       if !viewOnly { applyResume() }
       panel.openMain = { [weak self] in self?.showMain() }
       panel.openSettings = { [weak self] in self?.showSettings() }
+      model.openSettings = { [weak self] in self?.showSettings() }
       panel.settingsChanged = { [weak self] in self?.applySettingsAndNotify() }
       if !viewOnly {
         if let relaunchedAt = UserDefaults.standard.object(forKey: Updates.relaunchKey) as? Double {
@@ -220,7 +221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       relaunchedForUpdate = false
       return
     }
-    let showing = [mainWindow?.window, settingsWindow, onboardingWindow].contains { $0?.isVisible == true }
+    let showing = [mainWindow?.window, settingsWindow?.window, onboardingWindow].contains { $0?.isVisible == true }
     // After the activation that brought the app forward has finished.
     if !showing { DispatchQueue.main.async { self.showMain() } }
   }
@@ -293,30 +294,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
   }
 
+  /// The settings window, from the app menu (⌘,), the menu-bar panel's menu and the main window's gear.
   @objc func showSettings() {
     if settingsWindow == nil {
-      let view = SettingsView(model: model) { [weak self] in
+      let controller = SettingsWindowController(model: model) { [weak self] in
         guard let self else { return }
         self.applyAppearance()
         self.applyResume()
-        self.settingsWindow?.title = L10n.text("Screencap Settings", language: self.model.settings.current.language)
         self.buildMenu()
         self.applySettingsAndNotify()
       }
-      // The form scrolls, so it has no height of its own to report: the window gets its size here and keeps it.
-      let controller = NSHostingController(rootView: view)
-      controller.sizingOptions = []
-      let window = NSWindow(contentViewController: controller)
-      window.title = L10n.text("Screencap Settings", language: model.settings.current.language)
-      window.styleMask = [.titled, .closable, .resizable]
-      window.setContentSize(NSSize(width: 520, height: 720))
-      window.contentMinSize = NSSize(width: 520, height: 420)
-      window.isReleasedWhenClosed = false
-      settingsWindow = window
+      // Back to a menu-bar app once no window of it is left, as after onboarding.
+      controller.onClose = { [weak self] in
+        if self?.mainWindow?.window?.isVisible != true { NSApp.setActivationPolicy(.accessory) }
+      }
+      settingsWindow = controller
     }
     NSApp.setActivationPolicy(.regular)
-    settingsWindow?.center()
-    settingsWindow?.makeKeyAndOrderFront(nil)
+    settingsWindow?.show()
     NSApp.activate()
   }
 

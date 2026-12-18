@@ -70,6 +70,8 @@ final class AppModel {
   var updates: Updates?
   /// Writes the hour and day summaries with the person's own model service; nil in snapshots and tests.
   var digests: DigestDriver?
+  /// Opens the settings window (the main window's gear); set by the app delegate.
+  @ObservationIgnored var openSettings: () -> Void = {}
 
   // Navigation
   var day: Date = Calendar.current.startOfDay(for: Date())

@@ -1,14 +1,16 @@
 import ScreencapCore
 import SwiftUI
 
-/// Settings for understanding: text-only mode, and the person's own model service for period summaries (plan §13.2).
-/// Off by default: nothing goes to a model until it is turned on, and without one Screencap sorts the day on this
-/// Mac with on-device rules. The key lives in the Keychain and is never shown back; the host shown is the host
-/// requests go to, since the app ignores `SCREENCAP_ANALYSIS_*`.
+/// Settings' Models pane: the person's own model service for period summaries (plan §13.2), what it may be sent, and
+/// what it has cost; text-only mode and how long summaries are kept are in the Storage pane. Off by default: nothing
+/// goes to a model until it is turned on, and without one Screencap sorts the day on this Mac with on-device rules.
+/// The key lives in the Keychain and is never shown back; the host shown is the host requests go to, since the app
+/// ignores `SCREENCAP_ANALYSIS_*`.
 struct ModelsSection: View {
   let model: AppModel
   @Binding var analysis: AnalysisSettings
-  @Binding var textOnly: Bool
+  /// Text-only mode, set in the Storage pane: no screenshot may go to the model then.
+  let textOnly: Bool
   let language: AppLanguage
   @State private var keyText = ""
   @State private var hasKey = AnalysisEndpoint.storedKey() != nil
@@ -32,16 +34,11 @@ struct ModelsSection: View {
   private let environmentIgnored = AnalysisEndpoint.environmentOverrides(ProcessInfo.processInfo.environment)
 
   var body: some View {
-    Section(L10n.text("Understanding", language: language)) {
-      Toggle(L10n.text("Text-only mode: keep no screenshots, only screen text", language: language), isOn: $textOnly)
-      caption(
-        "Each screenshot is deleted from this Mac once its text is read, and no screenshot goes to any model. Window titles, sites and screen text go to your model service only while period analysis is on, with keys and card numbers masked.")
+    Section(L10n.text("Period analysis", language: language)) {
+      Toggle(L10n.text("Summarize my hours and days with my own model service", language: language), isOn: enabledBinding)
       if let problem = model.understanding?.lastError {
         Text(L10n.format("Last problem: %@", problem, language: language)).font(.caption).foregroundStyle(.red)
       }
-    }
-    Section(L10n.text("Period analysis", language: language)) {
-      Toggle(L10n.text("Summarize my hours and days with my own model service", language: language), isOn: enabledBinding)
       if !analysis.enabled || !isConfigured {
         caption("Without a model service, Screencap sorts the day on this Mac with on-device rules: capture, search and the day's threads work as before.")
       }
@@ -153,7 +150,7 @@ struct ModelsSection: View {
     return L10n.text(english, language: language)
   }
 
-  // MARK: Summaries: tier, budget, privacy, retention
+  // MARK: Summaries: tier, budget, privacy
 
   @ViewBuilder private var summaries: some View {
     Section(L10n.text("Summaries", language: language)) {
@@ -191,12 +188,6 @@ struct ModelsSection: View {
         analysis.chatPolicy == .recommended
           ? "Personal chats go by their name only, work chats by the text needed for their topic. A service on this Mac reads the full text."
           : "Chat apps' screen text goes to the service in full.")
-      Picker(L10n.text("Keep hour summaries", language: language), selection: $analysis.hourRetentionDays) {
-        ForEach(Self.options([30, 90, 180, 365], with: analysis.hourRetentionDays), id: \.self) { Text(daysText($0)).tag($0) }
-      }
-      Picker(L10n.text("Keep day summaries", language: language), selection: $analysis.dayRetentionDays) {
-        ForEach(Self.options([90, 365, 730], with: analysis.dayRetentionDays), id: \.self) { Text(daysText($0)).tag($0) }
-      }
       Toggle(L10n.text("Rewrite captions written on this Mac", language: language), isOn: $analysis.rewritesCaptions)
       caption("The hourly call also rewrites the titles and captions of that hour's activities that on-device rules wrote, at about 40 tokens each.")
       Toggle(L10n.text("Analyse again after Forget", language: language), isOn: $analysis.reanalyzeAfterForget)
@@ -356,10 +347,6 @@ struct ModelsSection: View {
       text += " " + L10n.format("About %@.", usdText(cost), language: language)
     }
     return text
-  }
-
-  private func daysText(_ days: Int) -> String {
-    days % 365 == 0 ? L10n.format("%ld years", days / 365, language: language) : L10n.format("%ld days", days, language: language)
   }
 
   static func options(_ base: [Int], with current: Int) -> [Int] {

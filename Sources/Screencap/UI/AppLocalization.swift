@@ -63,6 +63,11 @@ enum L10n {
     return zhHans[english] ?? english
   }
 
+  /// Every Simplified Chinese table, the base one first: a key in a later table (each area's own, in
+  /// `AppLocalization+*.swift`) wins, so an area can reword a string without touching the others' tables.
+  private static let zhHans: [String: String] = [zhHansSettings, zhHansRetention, zhHansBackup, zhHansAgents]
+    .reduce(zhHansBase) { $0.merging($1) { _, area in area } }
+
   static func text(_ english: String) -> String {
     text(english, language: language)
   }
@@ -125,9 +130,8 @@ enum L10n {
     return isChinese(language) ? "\(whole) 秒" : "\(whole) seconds"
   }
 
-  private static let zhHans: [String: String] = [
+  private static let zhHansBase: [String: String] = [
     // MARK: Settings window
-    "Screencap Settings": "Screencap 设置",
     "Appearance": "外观与语言",
     "Theme": "主题",
     "Language": "语言",
@@ -136,18 +140,14 @@ enum L10n {
       "每个网站的图标会从该网站获取一次，因此该网站会收到一次来自这台 Mac 的请求。关闭后显示浏览器图标。",
 
     // MARK: Settings: Understanding
-    "Understanding": "智能整理",
     "Save": "保存",
-    "Text-only mode: keep no screenshots, only screen text": "纯文本模式：不保留截图，只保留屏幕文字",
-    "Each screenshot is deleted from this Mac once its text is read, and no screenshot goes to any model. Window titles, sites and screen text go to your model service only while period analysis is on, with keys and card numbers masked.":
-      "每张截图在文字识别完成后即从这台 Mac 上删除，任何截图都不会发送给模型。只有开启时段分析时，窗口标题、网站和屏幕文字才会发送给你配置的模型服务，其中的密钥和卡号会被遮盖。",
     "Last problem: %@": "最近的问题：%@",
 
     // MARK: Period analysis: Settings
     "Period analysis": "时段分析",
-    "Summarize my hours and days with my own model service": "用我自己的模型服务整理每小时和每天",
+    "Summarize my hours and days with my own model service": "用我自己的模型服务写每小时和每天的摘要",
     "Without a model service, Screencap sorts the day on this Mac with on-device rules: capture, search and the day's threads work as before.":
-      "没有配置模型服务时，Screencap 会在这台 Mac 上用设备端规则整理当天：截屏、搜索和当天的线索照常可用。",
+      "不配模型服务也能用：Screencap 会在这台 Mac 上按内置规则整理每天的内容，截屏、搜索和当天的线索都照常可用。",
     "SCREENCAP_ANALYSIS_* environment variables are set. The app ignores them; only the command line reads them.":
       "检测到 SCREENCAP_ANALYSIS_* 环境变量。App 会忽略它们，只有命令行会读取。",
     "Turn off period analysis?": "关闭时段分析？",
@@ -164,7 +164,7 @@ enum L10n {
     "API key": "API 密钥",
     "A service on this Mac may need no key.": "这台 Mac 上的服务可以不填密钥。",
     "The key is kept in the Keychain and shown nowhere. A new key, or removing it, takes effect with the next call.":
-      "密钥保存在钥匙串中，不会在任何地方显示。保存新密钥或移除密钥后，从下一次调用起生效。",
+      "密钥存在钥匙串里，界面上不会显示。换了新密钥或移除密钥，下一次调用就生效。",
     "Testing…": "正在测试…",
     "Test connection": "测试连接",
     "Preview what's sent": "预览发送内容",
@@ -175,12 +175,12 @@ enum L10n {
     "Images: %1$ld · about %2$ld tokens": "图片：%1$ld 张 · 约 %2$ld 个 token",
     "the service you enter": "你填写的服务",
     "Once an hour, Screencap sends that hour's window titles, sites (the host only), the screen text it has not sent before and the commands you typed to %1$@, with keys and card numbers masked and excluded apps and sites left out; once a day it sends the hours' summaries. %2$@ %1$@'s own data-retention terms apply. Summaries stay on this Mac for %3$ld days (hours) and %4$ld days (days).":
-      "开启后，Screencap 每小时把这一小时的窗口标题、网站（只含域名）、此前未发送过的屏幕文字和你输入的命令发送到 %1$@，其中的密钥和卡号会被遮盖，排除的应用和网站不会发送；每天再发送各小时的摘要，用来写日摘要。%2$@ %1$@ 自己的数据保留规则适用。摘要在这台 Mac 上保留：小时摘要 %3$ld 天，日摘要 %4$ld 天。",
-    "The Local tier sends nothing and writes summaries on this Mac.": "本地档不发送任何内容，摘要在这台 Mac 上写成。",
-    "Lean sends up to about 1,500 tokens of new text an hour.": "省流档每小时最多发送约 1,500 token 的新文字。",
-    "Standard sends up to about 8,000 tokens of new text an hour.": "标准档每小时最多发送约 8,000 token 的新文字。",
+      "开启后，Screencap 每小时把这一小时的窗口标题、网站（只有域名）、之前没发过的屏幕文字和你输入的命令发给 %1$@，其中的密钥和卡号会先遮住，不截的应用和网站不会发；每天再发一次各小时的摘要。%2$@ 发出去的内容按 %1$@ 自己的数据保留规则处理。摘要在这台 Mac 上保留：每小时摘要 %3$ld 天，每日摘要 %4$ld 天。",
+    "The Local tier sends nothing and writes summaries on this Mac.": "“本地”档什么都不发，摘要直接在这台 Mac 上写。",
+    "Lean sends up to about 1,500 tokens of new text an hour.": "“省流”档每小时最多发送约 1,500 个 token 的新文字。",
+    "Standard sends up to about 8,000 tokens of new text an hour.": "“标准”档每小时最多发送约 8,000 个 token 的新文字。",
     "Detailed sends up to about 16,000 tokens of new text an hour and, if you allow it, a few screenshots.":
-      "精细档每小时最多发送约 16,000 token 的新文字；如果你允许，还会发送少量截图。",
+      "“精细”档每小时最多发送约 16,000 个 token 的新文字；你允许的话，还会发几张截图。",
     "Summaries": "摘要",
     "Tier": "档位",
     "Local": "本地",
@@ -192,33 +192,31 @@ enum L10n {
     "Price per million input tokens ($)": "每百万输入 token 价格（美元）",
     "Price per million output tokens ($)": "每百万输出 token 价格（美元）",
     "At 80% of a limit the next hours use a lower tier, at 90% the lowest; at the limit hours are written on this Mac until midnight and sent the next day.":
-      "用到上限的 80% 后，之后的小时降一档；用到 90% 降到最低档；达到上限后，到午夜前都在这台 Mac 上写成本地摘要，第二天再补发。",
+      "用到上限的 80% 后，接下来的小时降一档；用到 90% 降到最低档；用满上限后，到午夜前的摘要都在这台 Mac 上写，第二天再发给模型。",
     "Send a few screenshots (Detailed only)": "发送少量截图（仅精细档）",
-    "Off in text-only mode: no screenshot goes to any model.": "纯文本模式下关闭：任何截图都不会发送给模型。",
+    "Off in text-only mode: no screenshot goes to any model.": "打开了“只保留文字”，这项不可用：不会把任何截图发给模型。",
     "At most one per stretch and 20 a day, only screens whose text was read and holds little, and never one with a masked key or card number.":
-      "每个片段最多一张、每天最多 20 张，只发文字识别成功且文字很少的画面，含被遮盖的密钥或卡号的画面一律不发。",
+      "每段最多一张、每天最多 20 张，只发文字已读出且字很少的画面；遮过密钥或卡号的画面一律不发。",
     "Chat apps": "聊天软件",
     "Recommended": "推荐",
     "Full text": "全文",
     "Personal chats go by their name only, work chats by the text needed for their topic. A service on this Mac reads the full text.":
-      "个人聊天只发送会话名，工作聊天只发送概括主题所需的文字。这台 Mac 上的服务读取全文。",
+      "私人聊天只发会话名，工作聊天只发看出话题所需的文字。在这台 Mac 上运行的服务会读全文。",
     "Chat apps' screen text goes to the service in full.": "聊天软件的屏幕文字会完整发送给服务。",
-    "Keep hour summaries": "小时摘要保留",
-    "Keep day summaries": "日摘要保留",
     "%ld days": "%ld 天",
     "%ld years": "%ld 年",
-    "Rewrite captions written on this Mac": "改写设备端写的说明",
+    "Rewrite captions written on this Mac": "改写本机写的标题和说明",
     "The hourly call also rewrites the titles and captions of that hour's activities that on-device rules wrote, at about 40 tokens each.":
-      "每小时的调用会顺带改写这一小时内由设备端规则写的活动标题和说明，每个活动约 40 token。",
+      "每小时调用模型时，顺便改写这一小时里本机按规则写的活动标题和说明，每个活动约 40 个 token。",
     "Analyse again after Forget": "忘记后重新分析",
     "Off: an hour whose summary is forgotten is written again on this Mac from what is left.":
-      "关闭时，摘要被忘记的小时会在这台 Mac 上用剩下的内容重新写成本地摘要。",
+      "关闭时，某小时的摘要被“忘记”后，会在这台 Mac 上用剩下的内容重写。",
     "Usage": "用量",
     "This month": "本月",
     "Backfill the last %ld days": "回填最近 %ld 天",
     "Backfill…": "回填…",
     "The last 24 hours are summarized when the service is first set up; earlier days only when you ask, after an estimate.":
-      "首次配置服务时会自动整理最近 24 小时；更早的日子只在你要求并看过估算后才整理。",
+      "第一次配好服务时，会自动总结最近 24 小时；更早的日子要你看过估算、确认后才总结。",
     "Delete All Summaries…": "清除全部摘要…",
     "Backfill these days?": "回填这几天？",
     "Backfill": "回填",
@@ -290,11 +288,7 @@ enum L10n {
     "Capture interval": "截屏间隔",
     "Maximum time between captures when the screen and input are quiet. Activity changes still capture sooner.":
       "屏幕和输入都没有变化时，两次截屏之间的最长间隔。有操作或画面变化时仍会更早截屏。",
-    "Captures older than 14 days are deleted from this Mac, with their screenshots and screen text. Activities and threads stay.":
-      "超过 14 天的截屏记录会连同截图和屏幕文字一起从这台 Mac 上删除，活动和线索会保留。",
     "Open at login": "登录时打开",
-    "Never capture": "从不截取",
-    "Password managers and their web vaults, private browser windows": "密码管理器及其网页版密码库、浏览器隐私窗口",
     "Screencap knows the common password managers. If yours is missing, add it here.":
       "Screencap 已识别常见的密码管理器。如果你用的不在其中，请在这里添加。",
     "Remove": "移除",
@@ -303,15 +297,13 @@ enum L10n {
     "Add": "添加",
 
     // MARK: Settings: Agents
-    "Agents": "AI 代理",
     "Let agents read my history": "允许代理读取我的历史记录",
     "Include screenshots": "包括截图",
     "Connected agents, such as Claude Code or Cursor, can search what was on your screen and read your days and threads when you ask them something. They send what they read to their own AI provider, and they cannot change anything in Screencap.":
-      "已连接的代理（如 Claude Code 或 Cursor）在你向它们提问时，可以搜索你屏幕上出现过的内容，并读取你的每日记录和线索。它们会把读到的内容发送给各自的 AI 服务商，但无法修改 Screencap 中的任何内容。",
-    "Claude Code by hand": "手动接入 Claude Code",
+      "连上的代理（比如 Claude Code、Cursor）在你提问时，可以搜索你屏幕上出现过的内容，查看每天的记录和线索。它们会把读到的内容发给自己的 AI 服务商，但改不了 Screencap 里的任何东西。",
     "Copied": "已复制",
     "Copy": "复制",
-    "Recent reads": "最近的读取",
+    "Recent reads": "最近读取",
     "Clear": "清除",
     "Working…": "正在处理…",
     "Disconnect": "断开连接",
@@ -320,7 +312,7 @@ enum L10n {
     "Not installed": "未安装",
     "Not connected": "未连接",
     "Connected": "已连接",
-    "Set to another Screencap": "已指向另一个 Screencap",
+    "Set to another Screencap": "已连到另一个 Screencap",
     "Connected Claude Code for all your projects and added the screencap skill. New Claude Code sessions can use it.":
       "已为你的所有项目连接 Claude Code，并添加了 screencap 技能。新的 Claude Code 会话即可使用。",
     "Connected Claude Desktop. Quit and reopen it to load Screencap.": "已连接 Claude Desktop。请退出并重新打开它以加载 Screencap。",
@@ -331,14 +323,12 @@ enum L10n {
     // MARK: Settings: Backup
     "Backup": "备份",
     "Back up to your own storage": "备份到你自己的存储",
-    "Provider": "服务商",
     "Region": "区域",
     "Account ID": "账户 ID",
     "From the R2 overview page": "在 R2 概览页面查看",
     "Endpoint": "端点",
     "Bucket": "存储桶",
     "Access key ID": "访问密钥 ID",
-    "Secret saved in the Keychain": "私有密钥已保存在钥匙串中",
     "Secret access key": "私有访问密钥",
     "The Keychain refused the secret; nothing was saved.": "钥匙串拒绝了该私有密钥，未保存任何内容。",
     "Check connection": "检查连接",
@@ -348,8 +338,6 @@ enum L10n {
     "Use": "使用",
     "Copied. Paste it into your password manager.": "已复制。请将它粘贴到你的密码管理器中。",
     "Saved in the Keychain.": "已保存在钥匙串中。",
-    "Screenshots and history are encrypted on this Mac before upload, so the provider sees only object names, which carry dates, their sizes and upload times. The first backup into an empty bucket makes the key. Copy its recovery key into your password manager: another Mac needs it to read or continue the backup, and without it nobody can read the backup.":
-      "截图和历史记录在上传前会先在这台 Mac 上加密，服务商只能看到对象名称（含日期）、大小和上传时间。首次备份到空存储桶时会生成密钥。请把它的恢复密钥复制到密码管理器中：另一台 Mac 需要它才能读取或继续这份备份；没有它，任何人都无法读取备份。",
     "Up to date as of %@": "截至 %@ 已是最新",
     "%ld uploads failed; they are retried later": "%ld 个上传失败，稍后会重试",
     "The endpoint must start with https://.": "端点必须以 https:// 开头。",
@@ -360,9 +348,9 @@ enum L10n {
 
     // MARK: Settings: Resume
     "Resume": "继续工作",
-    "Jump back into a thread": "跳回某条线索",
+    "Jump back into a thread": "回到某条线索接着做",
     "Off, the shortcut opens nothing and Screencap stops working out the places of each thread.":
-      "关闭后，快捷键不会打开任何内容，Screencap 也会停止整理每条线索对应的位置。",
+      "关闭后，快捷键不再有反应，Screencap 也不再整理每条线索用过的位置（标签页、会话和窗口）。",
     "Shortcut": "快捷键",
     "Use ⌥Space": "使用 ⌥空格",
     "Type the shortcut…": "请按下快捷键…",
@@ -370,16 +358,16 @@ enum L10n {
     "Ask": "请求权限",
     "Open Settings": "打开设置",
     "To put you back on the right page, Screencap asks your browser which tabs are open. Without that it can only bring the browser's window forward.":
-      "为了把你带回正确的页面，Screencap 会询问浏览器打开了哪些标签页。没有这项权限时，它只能把浏览器窗口调到前面。",
-    "Places are worked out again every ten minutes.": "每十分钟重新整理一次位置。",
+      "为了把你带回原来的页面，Screencap 会问浏览器开着哪些标签页。不给这个权限，它只能把浏览器窗口调到前面。",
+    "Places are worked out again every ten minutes.": "每 10 分钟重新整理一次位置。",
     "Rebuild now": "立即重建",
-    "%ld places in %ld threads.": "%2$ld 条线索中共 %1$ld 个位置。",
+    "%ld places in %ld threads.": "%2$ld 条线索，共 %1$ld 个位置。",
     "Could not rebuild.": "无法重建。",
-    "Places taken out of threads (%ld)": "已从线索中移除的位置（%ld）",
-    "Out of %@": "移出自 %@",
+    "Places taken out of threads (%ld)": "从线索里拿掉的位置（%ld）",
+    "Out of %@": "从“%@”拿掉",
     "Put back": "放回",
     "Hold ⌘, ⌥ or ⌃ with the key, or press escape to keep the shortcut you have.":
-      "请在按键时按住 ⌘、⌥ 或 ⌃，或按 Esc 保留当前快捷键。",
+      "按键时要同时按住 ⌘、⌥ 或 ⌃；按 Esc 保留原来的快捷键。",
     "Another app holds %@, so the palette opens with %@.": "另一个应用占用了 %@，因此改用 %@ 打开面板。",
     "Another app holds ⌥Space, so the palette opens with %@.": "另一个应用占用了 ⌥空格，因此改用 %@ 打开面板。",
     "No browser has been asked about yet.": "尚未询问过任何浏览器。",
@@ -391,8 +379,8 @@ enum L10n {
 
     // MARK: Settings: Updates
     "Updates": "更新",
-    "Check for updates automatically": "自动检查更新",
-    "Download and install updates automatically": "自动下载并安装更新",
+    "Check for updates automatically": "自动检查有没有新版本",
+    "Download and install updates automatically": "自动下载并安装新版本",
     "Check Now": "立即检查",
     "The update installs the next time your screen locks, or when you quit Screencap.":
       "更新会在下次锁屏或退出 Screencap 时安装。",
@@ -526,6 +514,10 @@ enum L10n {
     "Hours": "小时",
     "Minutes": "分钟",
     "Columns": "列",
+    "Rows": "泳道",
+    "Merge": "合并",
+    "Now": "最新",
+    "Jump to latest": "跳到最新",
     "Join gaps under": "合并短于此时长的间隔",
     "Off": "关闭",
     "Rename thread": "重命名线索",
@@ -614,7 +606,7 @@ enum L10n {
     // MARK: Settings: Agents (pause and resume)
     "Let agents pause capture": "允许代理暂停截屏",
     "Agents can pause Screencap for up to a day when you ask them, and resume a pause they set. They can never end a pause you set yourself.":
-      "在你要求时，代理可以暂停 Screencap 最多一天，并恢复由它们设置的暂停。你自己设置的暂停，它们无法结束。",
+      "你让代理暂停时，它最多能暂停 Screencap 一天，也能恢复它自己设的暂停；你自己设的暂停，它结束不了。",
       "Show all text": "显示全部文字",
     "Find in text": "在文字中查找",
     "%ld of %ld lines": "%ld / %ld 行",
@@ -633,18 +625,18 @@ enum L10n {
     "Exclude a site": "排除一个网站",
     "Nothing is captured while one of these sites, or a subdomain of it, is the page in front. The browser is still captured on other sites.":
       "当这些网站（或其子域名）是最前面的页面时，不截取任何内容。浏览器在其他网站上照常截取。",
-    "Kept out today": "今天未截取",
+    "Kept out today": "今天跳过的截屏",
     "Captures left out on purpose: an excluded app or site, a private window, a password field or prompt, or a pause.":
-      "被有意略过的截取：排除的应用或网站、隐私窗口、密码输入框或密码提示，以及暂停期间。",
+      "这些时候是故意不截的：不截的应用或网站、隐私窗口、正在输密码或弹出密码提示，以及暂停期间。",
     "None": "无",
     "Paused": "已暂停",
-    "Excluded app": "排除的应用",
-    "Excluded site": "排除的网站",
+    "Excluded app": "不截的应用",
+    "Excluded site": "不截的网站",
     "Password page": "密码页面",
     "Private window": "隐私窗口",
     "Password field": "密码输入框",
     "Password prompt": "密码或触控 ID 提示",
-    "Kept Out Today (%ld)": "今天未截取（%ld）",
+    "Kept Out Today (%ld)": "今天跳过的截屏（%ld）",
     "Screencap will capture nothing while %@ or one of its subdomains is the page in front. What was already captured stays until you forget it. You can change this in Settings.":
       "当 %@ 或其子域名是最前面的页面时，Screencap 不会截取任何内容。已截取的内容会保留，直到你将其忘记。你可以在设置中更改。",
     "Text from the app itself.": "文字来自应用本身。",

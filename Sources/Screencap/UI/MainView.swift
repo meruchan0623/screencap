@@ -33,14 +33,24 @@ struct MainView: View {
     .background { shortcuts }
       .toolbar {
         ToolbarItem(placement: .navigation) { navigation }.sharedBackgroundVisibility(.hidden)
-        ToolbarItem(placement: .principal) { searchBox.frame(width: Self.searchWidth(inWindow: windowWidth)) }.sharedBackgroundVisibility(.hidden)
+        ToolbarItem(placement: .principal) {
+          HStack(spacing: Self.gearGap) {
+            searchBox.frame(width: Self.searchWidth(inWindow: windowWidth))
+            RoundIconButton(systemName: "gearshape", size: Self.gearSize) { model.openSettings() }
+              .help(L10n.text("Settings  ⌘,"))
+          }
+        }
+        .sharedBackgroundVisibility(.hidden)
         ToolbarItem(placement: .primaryAction) { sectionToggle }.sharedBackgroundVisibility(.hidden)
       }
       .onReceive(NotificationCenter.default.publisher(for: .focusSearch)) { _ in searchFocused = true }
   }
 
-  /// The search box gives way in a narrow window, so the day and the pages keep their places either side of it.
-  static func searchWidth(inWindow width: CGFloat) -> CGFloat { min(520, max(220, width - 660)) }
+  /// The search box gives way in a narrow window, so the day and the pages keep their places either side of it and
+  /// of the gear beside it.
+  static func searchWidth(inWindow width: CGFloat) -> CGFloat { min(520, max(220, width - 660 - gearSize - gearGap)) }
+  static let gearSize: CGFloat = 28
+  static let gearGap: CGFloat = 8
 
   /// The title bar's leading item: the day and its neighbours on the Day page; on a thread's page the way back, and
   /// the thread's name once its large title has scrolled away.
