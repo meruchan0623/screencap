@@ -19,6 +19,21 @@ public enum AgentClient: String, CaseIterable, Sendable, Identifiable {
   }
 }
 
+/// One agent app's manual setup: where to paste the snippet and the snippet itself. Connect does this for the apps
+/// it can; the rest (VS Code, Windsurf, anything that speaks MCP) are set up by hand from these.
+public struct ManualSetup: Sendable, Identifiable, Equatable {
+  public enum Client: String, CaseIterable, Sendable {
+    case claudeCode, claudeDesktop, cursor, codex, vsCode, windsurf, other
+  }
+
+  public var client: Client
+  public var name: String
+  /// The config file to put the snippet in, written with `~`; nil when the snippet is a command to run or to type in.
+  public var file: String?
+  public var snippet: String
+  public var id: String { client.rawValue }
+}
+
 /// Connects agent apps to `Screencap mcp`: registers the server under the name `screencap` in each app's own
 /// configuration, and writes the skill where that app reads skills. Installing twice leaves what installing once
 /// does; an older `screencap` entry (Screencap v1's) is replaced.
@@ -87,6 +102,32 @@ public struct AgentInstaller: Sendable {
   /// What a person types to connect Claude Code themselves.
   public var claudeCodeCommand: String {
     "claude mcp add --scope user \(Self.serverName) -- \(Self.shellQuoted(executable)) mcp"
+  }
+
+  /// The manual setup for every client. Snippets are built from the same escaping the installer writes with, so a
+  /// binary path with spaces or quotes stays valid.
+  public var manualSetups: [ManualSetup] {
+    let server: JSONValue = entry
+    func json(_ key: String, _ value: JSONValue) -> String { JSONValue.object([(key, .object([(Self.serverName, value)]))]).pretty() }
+    let vsCodeEntry: JSONValue = ["type": "stdio", "command": .string(executable), "args": ["mcp"]]
+    return [
+      ManualSetup(client: .claudeCode, name: "Claude Code", file: nil, snippet: claudeCodeCommand),
+      ManualSetup(
+        client: .claudeDesktop, name: "Claude Desktop", file: "~/Library/Application Support/Claude/claude_desktop_config.json",
+        snippet: json("mcpServers", server)),
+      ManualSetup(client: .cursor, name: "Cursor", file: "~/.cursor/mcp.json", snippet: json("mcpServers", server)),
+      ManualSetup(
+        client: .codex, name: "Codex", file: "~/.codex/config.toml",
+        snippet: "[mcp_servers.\(Self.serverName)]\ncommand = \(Self.tomlString(executable))\nargs = [\"mcp\"]"),
+      ManualSetup(
+        client: .vsCode, name: "VS Code", file: "~/Library/Application Support/Code/User/mcp.json",
+        snippet: json("servers", vsCodeEntry)),
+      ManualSetup(
+        client: .windsurf, name: "Windsurf", file: "~/.codeium/windsurf/mcp_config.json", snippet: json("mcpServers", server)),
+      ManualSetup(
+        client: .other, name: "Other apps", file: nil,
+        snippet: "type: stdio\ncommand: \(executable)\nargs: mcp"),
+    ]
   }
 
   static func shellQuoted(_ text: String) -> String {

@@ -158,6 +158,48 @@ import Testing
     #expect(AgentInstaller(executable: "/Applications/My Apps/Screencap.app/Contents/MacOS/Screencap", home: home).claudeCodeCommand.hasSuffix("-- '/Applications/My Apps/Screencap.app/Contents/MacOS/Screencap' mcp"))
   }
 
+  @Test func manualSetupsCoverEveryClientWithValidSnippets() throws {
+    let installer = AgentInstaller(executable: Self.binary, home: try home())
+    let setups = installer.manualSetups
+    #expect(setups.map(\.client) == ManualSetup.Client.allCases)
+    func entry(_ client: ManualSetup.Client, key: String) throws -> JSONValue? {
+      let setup = try #require(setups.first { $0.client == client })
+      let data = try #require(setup.snippet.data(using: .utf8))
+      let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+      #expect(object.keys.sorted() == [key])
+      return try JSONValue.parse(setup.snippet)[key]?["screencap"]
+    }
+    for client in [ManualSetup.Client.claudeDesktop, .cursor, .windsurf] {
+      #expect(try entry(client, key: "mcpServers") == ["command": .string(Self.binary), "args": ["mcp"]])
+    }
+    #expect(try entry(.vsCode, key: "servers") == ["type": "stdio", "command": .string(Self.binary), "args": ["mcp"]])
+    #expect(setups.first { $0.client == .claudeCode }?.snippet == installer.claudeCodeCommand)
+    #expect(setups.first { $0.client == .claudeDesktop }?.file == "~/Library/Application Support/Claude/claude_desktop_config.json")
+    #expect(setups.first { $0.client == .cursor }?.file == "~/.cursor/mcp.json")
+    #expect(setups.first { $0.client == .codex }?.file == "~/.codex/config.toml")
+    #expect(setups.first { $0.client == .windsurf }?.file == "~/.codeium/windsurf/mcp_config.json")
+    #expect(setups.first { $0.client == .vsCode }?.file?.hasSuffix("/Code/User/mcp.json") == true)
+    #expect(setups.first { $0.client == .codex }?.snippet == "[mcp_servers.screencap]\ncommand = \"\(Self.binary)\"\nargs = [\"mcp\"]")
+    let other = try #require(setups.first { $0.client == .other })
+    #expect(other.snippet.contains("command: \(Self.binary)") && other.snippet.contains("args: mcp") && other.snippet.contains("stdio"))
+  }
+
+  @Test func manualSetupsEscapeAPathWithSpacesAndQuotes() throws {
+    let path = #"/Applications/My "Apps"/Screencap.app/Contents/MacOS/Screencap"#
+    let setups = AgentInstaller(executable: path, home: try home()).manualSetups
+    for setup in setups where [.claudeDesktop, .cursor, .windsurf, .vsCode].contains(setup.client) {
+      let key = setup.client == .vsCode ? "servers" : "mcpServers"
+      let object = try #require(try JSONSerialization.jsonObject(with: Data(setup.snippet.utf8)) as? [String: [String: [String: Any]]])
+      #expect(object[key]?["screencap"]?["command"] as? String == path)
+      #expect(object[key]?["screencap"]?["args"] as? [String] == ["mcp"])
+    }
+    let codex = try #require(setups.first { $0.client == .codex }).snippet
+    #expect(codex.contains(#"command = "/Applications/My \"Apps\"/Screencap.app/Contents/MacOS/Screencap""#))
+    #expect(AgentInstaller.codexCommand(in: codex) == path)
+    let claude = try #require(setups.first { $0.client == .claudeCode }).snippet
+    #expect(claude.hasPrefix("claude mcp add --scope user screencap -- '/Applications/My \"Apps\"/Screencap.app"))
+  }
+
   @Test func theBinaryCarriesTheRepositorysSkill() throws {
     let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let file = try String(contentsOf: repo.appendingPathComponent("skills/screencap/SKILL.md"), encoding: .utf8)

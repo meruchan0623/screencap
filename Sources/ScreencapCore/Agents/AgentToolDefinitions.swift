@@ -69,7 +69,8 @@ extension AgentTools {
         and when the last one was (`last_at`): those moments are missing from the history, not empty, so do not \
         read a gap there as nothing happening. Also: screens still waiting for their text, today's counts, when \
         the history begins, and the settings that shape it (text-only mode keeps no screenshots; screens older \
-        than `retention_days` are deleted). `digests` says how far hour summaries reach (`summarized_through`), \
+        than `retention_days` are deleted; screenshots older than `screenshot_retention_days` are deleted but their \
+        screen text stays searchable). `digests` says how far hour summaries reach (`summarized_through`), \
         which active stretches still wait for one (`pending_ranges`), and whether summaries are written by the \
         model the person configured or only by local templates (state unconfigured or off).
         """,
@@ -127,9 +128,18 @@ extension AgentTools {
               [
                 ("text_only", ["type": "boolean"]), ("excluded_sites", ["type": "integer", "description": "Sites the person keeps out of the history."]),
                 ("capture_interval_seconds", ["type": "integer"]),
-                ("retention_days", ["type": "integer"]), ("screenshots_allowed", ["type": "boolean"]),
+                ("retention_days", ["type": "integer", "description": "Screens older than this many days are deleted, with their text."]),
+                (
+                  "screenshot_retention_days",
+                  ["type": "integer", "description": "Screenshots older than this many days are deleted; their screen text stays until retention_days."]
+                ),
+                ("screenshots_allowed", ["type": "boolean"]),
                 ("capture_control_allowed", ["type": "boolean"]),
-              ], required: ["text_only", "capture_interval_seconds", "retention_days", "screenshots_allowed", "capture_control_allowed"])
+              ],
+              required: [
+                "text_only", "capture_interval_seconds", "retention_days", "screenshot_retention_days", "screenshots_allowed",
+                "capture_control_allowed",
+              ])
           ),
           ("hint", ["type": "string"]),
         ], required: ["now", "time_zone", "state", "capture", "understanding", "text_pending", "today", "digests", "settings", "hint"])

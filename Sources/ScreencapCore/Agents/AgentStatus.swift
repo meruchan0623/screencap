@@ -17,8 +17,6 @@ public struct AgentHost: Sendable {
 }
 
 extension AgentTools {
-  /// Days of screens the app keeps (`CaptureRetention`): older captures, frames and text are deleted every hour.
-  public static let retentionDays = 14
   /// Screens this far behind the newest one, still outside any activity, mean the sorting is not keeping up.
   static let sortingLagAllowed: Double = 15 * 60
   /// Who owns a pause an agent set; `resume` ends only those.
@@ -134,7 +132,10 @@ extension AgentTools {
           ("text_only", .bool(settings.textOnlyMode)),
           ("excluded_sites", .number(Double(settings.excludedDomains.count))),
           ("capture_interval_seconds", .number(Double(Int(interval.rounded())))),
-          ("retention_days", .number(Double(Self.retentionDays))),
+          // Days of screens this Mac keeps (`RetentionSettings`): older captures and their text are deleted every
+          // hour, and screenshots go sooner when the person keeps them for less.
+          ("retention_days", .number(Double(settings.retention.effectiveTextDays))),
+          ("screenshot_retention_days", .number(Double(settings.retention.effectiveScreenshotDays))),
           ("screenshots_allowed", .bool(settings.agents.isEnabled && settings.agents.includesScreenshots)),
           ("capture_control_allowed", .bool(settings.agents.isEnabled && settings.agents.allowsCaptureControl)),
         ])

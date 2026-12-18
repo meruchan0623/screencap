@@ -22,4 +22,23 @@ struct TextOnlyAgentToolsTests {
     #expect(problem?.contains("Quarterly numbers") == true)
     #expect(problem?.contains("no longer on this Mac") == false)
   }
+
+  /// A screenshot past its retention is gone while its text stays: the tool says that, not that text-only mode is on.
+  @Test func screenshotPastRetentionSaysSoAndCarriesItsText() throws {
+    let f = try AgentFixture()
+    let moment = f.at("2026-09-20 10:00")
+    try f.writable.insert(
+      Capture(
+        id: "expired", at: moment, trigger: .timer, displayID: 1, isFocusedDisplay: true,
+        context: ForegroundContext(bundleID: "com.apple.Safari", appName: "Safari", windowTitle: "Notes"),
+        framePath: nil, thumbPath: nil, pixelWidth: 1600, pixelHeight: 1000, dHash: 0, duplicateOf: nil,
+        ocrState: .done))
+    try f.writable.saveOCR(
+      captureID: "expired", lines: [OCRLine(text: "Invented budget table", x: 0.1, y: 0.4, width: 0.5, height: 0.05)], milliseconds: 1)
+
+    let problem = f.problem("screenshot", ["at": "2026-09-20 10:00:30"])
+    #expect(problem?.contains("screenshots are kept for 14 days") == true)
+    #expect(problem?.contains("text-only mode") == false)
+    #expect(problem?.contains("Invented budget table") == true)
+  }
 }

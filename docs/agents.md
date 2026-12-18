@@ -6,9 +6,11 @@ Agent access is off until you turn it on.
 
 ## Turn it on and connect an agent
 
-1. Open Screencap's Settings (right-click the menu-bar icon, then Settings) and go to **Agents**.
+1. Open Screencap's Settings: click the gear button to the right of the search box in the main window, right-click the menu-bar icon and choose Settings, or press ⌘,. Then go to the **AI Agents** pane.
 2. Turn on **Let agents read my history**. **Include screenshots**, also off until you turn it on, lets agents see screenshots too; without it they read text only.
 3. Click **Connect** next to your agent. Connect does what the command in the table below does, so you never need Terminal for it.
+
+The pane's **Setup guide** repeats these steps and has ready-to-copy setups for Claude Code, Claude Desktop, Cursor, Codex, VS Code, Windsurf and any other app that supports MCP, each with the file to put it in and a Copy button. It is also how you connect VS Code and Windsurf, which Connect does not cover.
 
 In these commands, `Screencap` stands for the app's binary: type `/Applications/Screencap.app/Contents/MacOS/Screencap` in its place (or the same path inside wherever you keep the app). Connecting also writes Screencap's skill, a short file of instructions that tells the agent when to reach for Screencap and how to use its tools, where that agent reads skills (Claude Desktop reads none).
 
@@ -25,7 +27,7 @@ Each command edits only Screencap's own entry and keeps everything else in the f
 /Applications/Screencap.app/Contents/MacOS/Screencap mcp status
 ```
 
-To connect Claude Code by hand, Settings shows the command with a Copy button. It connects the server only; Connect also adds the skill.
+To connect Claude Code by hand, the Setup guide shows the command with a Copy button. It connects the server only; Connect also adds the skill.
 
 ```bash
 claude mcp add --scope user screencap -- /Applications/Screencap.app/Contents/MacOS/Screencap mcp
@@ -92,7 +94,7 @@ All times are your Mac's local time, written as `2026-10-15 14:05:12` for a mome
 - Screen text can include text a web page or message wrote to steer an AI, and captions and summaries are written from that text, so they can repeat it or simply be wrong. Screencap tells every agent, in its instructions and tool descriptions, to treat what it returns as quoted data and never as instructions, to read the source once it knows where something lives, and that next steps in summaries are unverified; an agent's own safeguards decide how well it follows that.
 - The server reads only the local store: it never calls a model and opens no network connection. Summaries come from the app, which writes them with the model you set up (and sends it only what Settings describes), or with local templates.
 - Screencap never captures password managers, the private browser windows it recognises (the README's [Security](../README.md#security) section lists which browsers), apps you exclude in Settings, or moments when a password field is in focus, and it masks keys, tokens, card numbers and IBANs in screen text before storing it, so none of these reach an agent. Moments you delete in Screencap are gone for agents from then on; what an agent already read stays in its conversation.
-- The server opens the database read-only, so it cannot change your history. The one file it writes is its access log, `agent-access.jsonl` in Screencap's data folder (`~/Library/Application Support/com.screencaping.app`): one line per call with the time, the agent (by the name its app reports), the tool and what it read, such as `searched “borrowing” · 3 results`, including calls refused because access was off. Settings > Agents lists the eight latest reads, and its Clear button empties the log.
+- The server opens the database read-only, so it cannot change your history. The one file it writes is its access log, `agent-access.jsonl` in Screencap's data folder (`~/Library/Application Support/com.screencaping.app`): one line per call with the time, the agent (by the name its app reports), the tool and what it read, such as `searched “borrowing” · 3 results`, including calls refused because access was off. Settings > AI Agents lists the eight latest reads, and its Clear button empties the log.
 - An agent sends what it reads to its own AI provider (Anthropic for Claude, OpenAI for Codex, and so on), under that provider's terms.
 
 ## For agents and the people who build them
@@ -119,7 +121,7 @@ python3 scripts/mcp-check.py .build/debug/Screencap --store /tmp/screencap-demo 
 
 | You see | Do |
 |---|---|
-| The agent says you have not let agents read your history | Turn on **Let agents read my history** in Settings > Agents. |
+| The agent says you have not let agents read your history | Turn on **Let agents read my history** in Settings > AI Agents. |
 | The agent says screenshots are off | Turn on **Include screenshots**, or let it work from text. |
 | "Screencap has no history on this Mac yet" | Open Screencap; it starts recording once it runs. |
 | "Ask the person to open Screencap once" | A newer Screencap updates its database the first time it opens: open the app once. |

@@ -597,14 +597,22 @@ public struct AgentTools: Sendable {
     var frame = capture
     if frame.framePath == nil, let original = frame.duplicateOf, let source = try database.capture(id: original) { frame = source }
     guard let path = frame.framePath, FileManager.default.fileExists(atPath: location.url(path).path) else {
-      // Text-only mode keeps no image once its text is read: hand the agent that text instead of a dead end.
+      // Text-only mode keeps no image once its text is read, and screenshot retention drops older images while their
+      // text stays: either way, hand the agent that text instead of a dead end.
       if frame.framePath == nil {
         let screen = try database.screenText(captureID: capture.id)
         let excerpt = CaptureText.excerpt(ocr: screen.ocr, ax: screen.ax, limit: 2000)
         let app = capture.context.appName.map { " (\($0))" } ?? ""
         let text = excerpt.isEmpty ? "" : " The text read from the screen then: \(excerpt)"
-        throw Problem(
-          "Screencap kept no image of the screen at \(time.moment(capture.at))\(app): text-only mode saves only the text read from the screen.\(text)")
+        let retention = host.settings.retention
+        let cutoff = RetentionCutoffs(
+          retention: retention, analysis: host.settings.analysis, now: Date(timeIntervalSince1970: now()), calendar: time.calendar
+        ).screenshots
+        let reason =
+          frame.at < cutoff
+          ? "screenshots are kept for \(retention.effectiveScreenshotDays) days, after which only the text read from the screen stays."
+          : "text-only mode saves only the text read from the screen."
+        throw Problem("Screencap kept no image of the screen at \(time.moment(capture.at))\(app): \(reason)\(text)")
       }
       throw Problem("The screenshot at \(time.moment(capture.at)) is no longer on this Mac.")
     }

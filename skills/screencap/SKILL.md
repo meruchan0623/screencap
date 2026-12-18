@@ -27,7 +27,7 @@ Call `status` before you answer from the history, once per conversation and agai
 
 - `latest_screen` is the newest screen on record. Nothing after it is in the history, so compare it with the time the person is asking about. If `state` is not `running` (paused, away, blocked, stopped), say that the history stops there rather than concluding nothing happened.
 - `understanding.sorted_through` is how far screens are sorted into activities. `day`, `threads` and `thread` only see sorted time; when `keeping_up` is false, use `search`, `now` or `screenshot` for later moments, which see every screen.
-- `settings.text_only` means there are no screenshots, only screen text; screens older than `settings.retention_days` are gone.
+- `settings.text_only` means there are no screenshots, only screen text. Screens older than `settings.retention_days` are gone; screenshots older than `settings.screenshot_retention_days` are gone too, but their screen text stays and `search` still finds them.
 - `blocked_today` counts screens kept out on purpose today (an excluded app or site, a password page, a private window, a pause), by reason. Those moments are missing from the history, not empty: do not read a gap there as nothing happening.
 - `digests.summarized_through` is how far hour summaries reach today; `digests.pending_ranges` are active stretches with no summary yet. A `digests.state` of `unconfigured` or `off` means only local templates write summaries.
 

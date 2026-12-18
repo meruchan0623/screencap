@@ -34,7 +34,8 @@ final class ScratchDefaults {
     #expect(status["today"] == ["screens": 5, "activities": 3])
     #expect(status["settings"]?["text_only"] == true)
     #expect(status["settings"]?["capture_interval_seconds"] == 60)
-    #expect(status["settings"]?["retention_days"] == .number(Double(AgentTools.retentionDays)))
+    #expect(status["settings"]?["retention_days"] == 14)
+    #expect(status["settings"]?["screenshot_retention_days"] == 14)
     #expect(status["settings"]?["capture_control_allowed"] == false)
     #expect(status["hint"]?.string?.contains("current to 2026-10-15 14:58") == true)
     #expect(status["hint"]?.string?.contains("Text-only mode") == true)
@@ -82,6 +83,29 @@ final class ScratchDefaults {
     #expect(state(.paused) == "paused")
     #expect(state(nil, pause: .init(until: 5000, by: "menu")) == "paused")
     #expect(AgentTools.recordingState(latest: nil, marker: nil, pause: nil, interval: 30, now: 0).kind == "empty")
+  }
+
+  /// Both numbers follow the person's settings; a screenshot never outlives its text, whatever was saved.
+  @Test func statusReportsHowLongScreenshotsAndTextAreKept() throws {
+    let f = try AgentFixture()
+    var tools = f.tools
+    var settings = Settings()
+    settings.retention = RetentionSettings(screenshotDays: 3, textDays: 30)
+    tools.host = AgentHost(settings: settings)
+    let kept = try tools.call("status", arguments: [:]).structured
+    #expect(kept["settings"]?["retention_days"] == 30)
+    #expect(kept["settings"]?["screenshot_retention_days"] == 3)
+
+    settings.retention = RetentionSettings(screenshotDays: 60, textDays: 7)
+    tools.host = AgentHost(settings: settings)
+    let capped = try tools.call("status", arguments: [:]).structured
+    #expect(capped["settings"]?["retention_days"] == 7)
+    #expect(capped["settings"]?["screenshot_retention_days"] == 7)
+
+    // The output schema lists the new field as required, so clients can rely on it.
+    let definition = try #require(AgentTools.definitions.first { $0.name == "status" })
+    let required = definition.outputSchema["properties"]?["settings"]?["required"]?.array ?? []
+    #expect(required.contains("screenshot_retention_days"))
   }
 
   @Test func pauseAndResumeNeedTheirOwnSwitch() throws {
