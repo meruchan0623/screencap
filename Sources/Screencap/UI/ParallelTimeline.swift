@@ -2,14 +2,22 @@ import AppKit
 import ScreencapCore
 import SwiftUI
 
+/// How swimlanes group the day's activities.
+enum TimelineGrouping: String, CaseIterable, Equatable {
+  case threads
+  case apps
+}
+
 /// How the timeline is drawn; the Timeline page sets these.
 struct TimelineOptions: Equatable {
   /// Points of width per minute.
   var zoom: CGFloat = 2.2
-  /// Maximum swimlane rows before the rest share one; 0 means show every thread.
-  var rows = 6
-  /// A thread's activities closer than this draw as one block.
+  /// Maximum swimlane rows before the rest share one; 0 means show every lane.
+  var rows = 0
+  /// A lane's activities closer than this draw as one block.
   var mergeMinutes: Double = 5
+  /// Whether swimlanes group activities by thread or by dominant app.
+  var grouping: TimelineGrouping = .threads
 }
 
 /// The day as horizontal thread swimlanes, time flowing left to right: a row for each of the day's biggest threads
@@ -27,6 +35,7 @@ struct ParallelTimeline: View {
   @State private var scrollOffset: CGPoint = .zero
   @State private var viewportSize: CGSize = CGSize(width: 800, height: 480)
   @State private var hovering: CGPoint?
+  @State private var hoveredLane: LaneKey?
   @State private var anchoredDay: Date?
   @Environment(\.pinnedTimelinePoint) private var pinned
 
@@ -53,7 +62,10 @@ struct ParallelTimeline: View {
     let canvasHeight = max(layout.height, viewportSize.height)
     let pointer = pinned ?? hovering
     let hovered = pointer.flatMap { layout.activity(at: $0) }
-    let lit = hovered?.threadID ?? model.hoveredThreadID
+    let lit: LaneKey? =
+      hovered.flatMap { layout.laneKey(for: $0) }
+      ?? hoveredLane
+      ?? (options.grouping == .threads ? model.hoveredThreadID.map { .thread($0) } : nil)
 
     VStack(alignment: .leading, spacing: 10) {
       TimelineMinimap(
@@ -81,7 +93,7 @@ struct ParallelTimeline: View {
         .background(Theme.page)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
 
-        // Pinned left thread titles synced with vertical scroll + bi-directional main canvas.
+        // Pinned left lane titles synced with vertical scroll + bi-directional main canvas.
         HStack(spacing: 0) {
           rowsHeader(layout: layout, lit: lit)
             .frame(width: labelWidth)
@@ -147,8 +159,13 @@ struct ParallelTimeline: View {
     }
     .onChange(of: model.day) {
       hovering = nil
+      hoveredLane = nil
       anchoredDay = model.day
       scrollToInitialPosition(layout: Layout(model: model, options: options), viewportWidth: viewportSize.width)
+    }
+    .onChange(of: options.grouping) {
+      hovering = nil
+      hoveredLane = nil
     }
     .onChange(of: jumpToLatestToken) {
       let currentLayout = Layout(model: model, options: options)
@@ -204,12 +221,18 @@ struct ParallelTimeline: View {
     .clipped()
   }
 
-  private func rowsHeader(layout: Layout, lit: Int64?) -> some View {
+  private func rowsHeader(layout: Layout, lit: LaneKey?) -> some View {
     VStack(alignment: .leading, spacing: 0) {
       ForEach(Array(layout.rows.enumerated()), id: \.offset) { _, row in
-        RowTitle(model: model, row: row, compact: model.selectedActivityID != nil, dimmed: lit != nil && lit != row.threadID)
-          .frame(height: Self.rowHeight)
-          .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline.opacity(0.6)).frame(height: 0.5) }
+        RowTitle(
+          model: model,
+          row: row,
+          compact: model.selectedActivityID != nil,
+          dimmed: lit != nil && lit != row.laneKey,
+          onHoverLane: { lane in hoveredLane = lane }
+        )
+        .frame(height: Self.rowHeight)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline.opacity(0.6)).frame(height: 0.5) }
       }
     }
     .offset(y: -scrollOffset.y)
@@ -240,7 +263,7 @@ struct ParallelTimeline: View {
     return CGPoint(x: x, y: y)
   }
 
-  private func draw(_ layout: Layout, lit: Int64?, selectedID: Int64?, in context: inout GraphicsContext, size: CGSize) {
+  private func draw(_ layout: Layout, lit: LaneKey?, selectedID: Int64?, in context: inout GraphicsContext, size: CGSize) {
     // Horizontal swimlane dividers.
     for index in layout.rows.indices {
       let y = CGFloat(index + 1) * Self.rowHeight
@@ -261,12 +284,12 @@ struct ParallelTimeline: View {
       let rowY = CGFloat(index) * Self.rowHeight
       let barY = rowY + barOffset
 
-      // While a thread is going on: a thin horizontal line between its blocks.
+      // While a lane is going on: a thin horizontal line between its blocks.
       for run in row.runs where !row.isRest {
         let left = layout.x(run.start), right = layout.x(run.end)
         context.fill(
           Path(CGRect(x: left, y: rowY + Self.rowHeight / 2 - 1, width: max(0, right - left), height: 2)),
-          with: .color(layout.color(run.threadID, lit: lit).opacity(0.3))
+          with: .color(layout.color(run.laneKey, lit: lit).opacity(0.3))
         )
       }
 
@@ -276,17 +299,17 @@ struct ParallelTimeline: View {
         let rect = CGRect(x: left, y: barY, width: width, height: Self.barHeight)
         let shape = Path(roundedRect: rect, cornerRadius: min(7, width / 2))
         let isSelected = selectedID != nil && block.activities.contains { $0.id == selectedID }
-        let fillColor = layout.color(block.threadID, lit: isSelected ? block.threadID : lit)
+        let fillColor = layout.color(block.laneKey, lit: isSelected ? block.laneKey : lit)
         context.fill(shape, with: .color(fillColor))
 
         if isSelected {
           context.stroke(shape, with: .color(Theme.ink), lineWidth: 2)
         }
 
-        // Single-line title inside the block when wide enough; the rest lane prefixes its thread name.
+        // Single-line title inside the block when wide enough; the rest lane prefixes its lane name.
         guard rect.width >= 42 else { continue }
-        let name = row.isRest ? "\(model.threadName(block.threadID)) · " : ""
-        let textAlpha = (lit == nil || lit == block.threadID || isSelected) ? 0.96 : 0.55
+        let name = row.isRest ? layout.restBlockPrefix(for: block, model: model) : ""
+        let textAlpha = (lit == nil || lit == block.laneKey || isSelected) ? 0.96 : 0.55
         let availableWidth = max(0, rect.width - 16)
         let title = Self.fitSingleLine(name + block.main.label, font: Self.blockTitleFont, maxWidth: availableWidth)
         guard !title.isEmpty else { continue }
@@ -408,7 +431,7 @@ private struct HorizontalWheelAdapter: NSViewRepresentable {
 private struct TimelineMinimap: View {
   let model: AppModel
   let layout: ParallelTimeline.Layout
-  let lit: Int64?
+  let lit: ParallelTimeline.LaneKey?
   let viewportX: CGFloat
   let viewportWidth: CGFloat
   let onSeek: (CGFloat) -> Void
@@ -435,7 +458,7 @@ private struct TimelineMinimap: View {
               let w = max(2, ((layout.x(block.end) - layout.x(block.start)) / total) * size.width)
               context.fill(
                 Path(roundedRect: CGRect(x: x, y: y, width: w, height: h), cornerRadius: 1),
-                with: .color(layout.color(block.threadID, lit: lit))
+                with: .color(layout.color(block.laneKey, lit: lit))
               )
             }
           }
@@ -476,16 +499,45 @@ extension EnvironmentValues {
 }
 
 extension ParallelTimeline {
-  /// A thread's activities with no gap over `runGap` between them: the thread is going on.
+  /// Stable identity of a swimlane (either a thread or a dominant app).
+  enum LaneKey: Hashable {
+    case thread(Int64)
+    case app(String)
+
+    /// Stable positive integer for `Theme.mark(_:)` colour lookup.
+    var colorSeed: Int64 {
+      switch self {
+      case .thread(let id):
+        return id
+      case .app(let key):
+        // Deterministic FNV-1a 64-bit hash so app lane colours stay stable across launches.
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in key.utf8 {
+          hash ^= UInt64(byte)
+          hash &*= 1_099_511_628_211
+        }
+        return Int64(bitPattern: hash & 0x7FFF_FFFF_FFFF_FFFF)
+      }
+    }
+  }
+
+  /// Dominant app metadata for an activity when grouping by app.
+  struct AppInfo: Equatable {
+    let key: String
+    let bundleID: String?
+    let name: String
+  }
+
+  /// A lane's activities with no gap over `runGap` between them: the lane is going on.
   struct Run {
-    let threadID: Int64?
+    let laneKey: LaneKey?
     var start: Double
     var end: Double
   }
 
-  /// A thread's activities close enough together to draw as one.
+  /// A lane's activities close enough together to draw as one.
   struct Block {
-    let threadID: Int64?
+    let laneKey: LaneKey?
     var activities: [Activity]
     var start: Double { activities.first!.startAt }
     var end: Double { activities.map(\.endAt).max()! }
@@ -493,13 +545,30 @@ extension ParallelTimeline {
     var main: Activity { activities.max { $0.minutes < $1.minutes }! }
   }
 
+  enum RowKind: Equatable {
+    case thread(Int64)
+    case app(AppInfo)
+    case rest(foldedCount: Int, unassignedCount: Int, grouping: TimelineGrouping)
+  }
+
   struct Row {
-    /// Nil for the row of the rest.
-    let threadID: Int64?
+    let kind: RowKind
     let minutes: Double
     var blocks: [Block]
     var runs: [Run]
-    var isRest: Bool { threadID == nil }
+
+    var laneKey: LaneKey? {
+      switch kind {
+      case .thread(let id): .thread(id)
+      case .app(let info): .app(info.key)
+      case .rest: nil
+      }
+    }
+
+    var isRest: Bool {
+      if case .rest = kind { return true }
+      return false
+    }
   }
 
   struct Fold {
@@ -514,9 +583,13 @@ extension ParallelTimeline {
     var folds: [Fold] = []
     var width: CGFloat = 0
     var height: CGFloat = 0
-    let shown: Set<Int64>
+    let grouping: TimelineGrouping
+    let shown: Set<LaneKey>
+    private let activityLane: [Int64: LaneKey]
+    private let appInfos: [String: AppInfo]
 
     @MainActor init(model: AppModel, options: TimelineOptions) {
+      grouping = options.grouping
       let activities = model.timeline.items.flatMap { item -> [Activity] in
         if case .session(let s) = item { return s.activities + s.detours }
         return []
@@ -524,53 +597,171 @@ extension ParallelTimeline {
       .filter { $0.endAt > model.span.lowerBound }
       .sorted { $0.startAt < $1.startAt }
 
-      var minutes: [Int64: Double] = [:]
-      for activity in activities { if let id = activity.threadID { minutes[id, default: 0] += activity.minutes } }
-      let ranked = minutes.sorted { $0.value > $1.value }
+      var laneByActivityID: [Int64: LaneKey] = [:]
+      var appsByKey: [String: AppInfo] = [:]
+      var minutes: [LaneKey: Double] = [:]
 
-      let named: [(key: Int64, value: Double)]
+      for activity in activities {
+        let key: LaneKey?
+        switch options.grouping {
+        case .threads:
+          key = activity.threadID.map { .thread($0) }
+        case .apps:
+          if let info = Self.dominantApp(of: activity, model: model) {
+            appsByKey[info.key] = appsByKey[info.key] ?? info
+            key = .app(info.key)
+          } else {
+            key = nil
+          }
+        }
+        if let key {
+          if let id = activity.id { laneByActivityID[id] = key }
+          minutes[key, default: 0] += activity.minutes
+        }
+      }
+
+      activityLane = laneByActivityID
+      appInfos = appsByKey
+
+      let ranked = minutes.sorted { a, b in
+        if a.value != b.value { return a.value > b.value }
+        return Self.sortTitle(for: a.key, apps: appsByKey, model: model) < Self.sortTitle(for: b.key, apps: appsByKey, model: model)
+      }
+
+      let hasUnassigned = activities.contains { Self.laneKey(of: $0, grouping: options.grouping, lookup: laneByActivityID) == nil }
+      let named: [(key: LaneKey, value: Double)]
       if options.rows <= 0 {
         named = ranked
       } else {
-        let restExists = activities.contains { $0.threadID == nil } || ranked.count > options.rows
+        let restExists = hasUnassigned || ranked.count > options.rows
         named = Array(ranked.prefix(max(1, options.rows - (restExists ? 1 : 0))))
       }
 
       shown = Set(named.map(\.key))
       let merge = options.mergeMinutes * 60
       rows = named.map { entry in
-        let own = activities.filter { $0.threadID == entry.key }
-        return Row(threadID: entry.key, minutes: entry.value, blocks: Self.blocks(of: own, merge: merge), runs: Self.runs(of: own))
+        let own = activities.filter { Self.laneKey(of: $0, grouping: options.grouping, lookup: laneByActivityID) == entry.key }
+        let rowKind: RowKind = switch entry.key {
+        case .thread(let id): .thread(id)
+        case .app(let appKey): .app(appsByKey[appKey] ?? AppInfo(key: appKey, bundleID: nil, name: appKey))
+        }
+        return Row(
+          kind: rowKind,
+          minutes: entry.value,
+          blocks: Self.blocks(of: own, merge: merge) { _ in entry.key },
+          runs: Self.runs(of: own, laneKey: entry.key)
+        )
       }
-      let rest = activities.filter { $0.threadID.map { !shown.contains($0) } ?? true }
+
+      let rest = activities.filter { activity in
+        guard let key = Self.laneKey(of: activity, grouping: options.grouping, lookup: laneByActivityID) else { return true }
+        return !shown.contains(key)
+      }
       if !rest.isEmpty {
-        rows.append(Row(threadID: nil, minutes: rest.map(\.minutes).reduce(0, +), blocks: Self.blocks(of: rest, merge: merge), runs: []))
+        let foldedCount = max(0, ranked.count - named.count)
+        let unassignedCount = rest.filter { Self.laneKey(of: $0, grouping: options.grouping, lookup: laneByActivityID) == nil }.count
+        rows.append(
+          Row(
+            kind: .rest(foldedCount: foldedCount, unassignedCount: unassignedCount, grouping: options.grouping),
+            minutes: rest.map(\.minutes).reduce(0, +),
+            blocks: Self.blocks(of: rest, merge: merge) { Self.laneKey(of: $0, grouping: options.grouping, lookup: laneByActivityID) },
+            runs: []
+          )
+        )
       }
       buildScale(activities, zoom: options.zoom)
       width = (stops.last?.x ?? 0) + ParallelTimeline.tailPadding
       height = CGFloat(rows.count) * ParallelTimeline.rowHeight
     }
 
-    /// Neighbouring activities of one thread with at most `merge` seconds between them become one block.
-    static func blocks(of activities: [Activity], merge: Double) -> [Block] {
+    func laneKey(for activity: Activity) -> LaneKey? {
+      Self.laneKey(of: activity, grouping: grouping, lookup: activityLane)
+    }
+
+    private static func laneKey(of activity: Activity, grouping: TimelineGrouping, lookup: [Int64: LaneKey]) -> LaneKey? {
+      switch grouping {
+      case .threads:
+        return activity.threadID.map { .thread($0) }
+      case .apps:
+        return activity.id.flatMap { lookup[$0] }
+      }
+    }
+
+    @MainActor private static func sortTitle(for key: LaneKey, apps: [String: AppInfo], model: AppModel) -> String {
+      switch key {
+      case .thread(let id): model.threadName(id)
+      case .app(let appKey): apps[appKey]?.name ?? appKey
+      }
+    }
+
+    /// Dominant foreground app of `activity`, weighted by capture dwell time (ignoring Screencap itself unless it is the only app).
+    @MainActor private static func dominantApp(of activity: Activity, model: AppModel) -> AppInfo? {
+      let captures = model.captures(of: activity).sorted { $0.at < $1.at }
+      guard !captures.isEmpty else { return nil }
+      let nonOwn = captures.filter { $0.context.bundleID != AppModel.ownBundleID }
+      let pool = nonOwn.isEmpty ? captures : nonOwn
+
+      var secondsByKey: [String: Double] = [:]
+      var infoByKey: [String: AppInfo] = [:]
+      for (index, capture) in pool.enumerated() {
+        let bundle = capture.context.bundleID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let appName = capture.context.appName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedBundle = (bundle?.isEmpty == false) ? bundle : nil
+        let normalizedName = (appName?.isEmpty == false) ? appName : nil
+        guard let rawKey = normalizedBundle ?? normalizedName else { continue }
+        let key = rawKey.lowercased()
+        let gap = index + 1 < pool.count ? max(5, min(pool[index + 1].at - capture.at, 90)) : 30
+        secondsByKey[key, default: 0] += gap
+        if let existing = infoByKey[key] {
+          // Prefer an entry that carries both a non-empty bundleID and a readable appName.
+          if existing.bundleID == nil, normalizedBundle != nil {
+            infoByKey[key] = AppInfo(key: key, bundleID: normalizedBundle, name: normalizedName ?? existing.name)
+          }
+        } else {
+          infoByKey[key] = AppInfo(key: key, bundleID: normalizedBundle, name: normalizedName ?? normalizedBundle ?? rawKey)
+        }
+      }
+
+      guard let bestKey = secondsByKey.max(by: { a, b in
+        if a.value != b.value { return a.value < b.value }
+        return a.key > b.key
+      })?.key else { return nil }
+      return infoByKey[bestKey]
+    }
+
+    @MainActor func restBlockPrefix(for block: Block, model: AppModel) -> String {
+      switch block.laneKey {
+      case .thread(let id):
+        return "\(model.threadName(id)) · "
+      case .app(let appKey):
+        let name = appInfos[appKey]?.name ?? appKey
+        return "\(name) · "
+      case nil:
+        return grouping == .threads ? "\(model.threadName(nil)) · " : ""
+      }
+    }
+
+    /// Neighbouring activities of one lane with at most `merge` seconds between them become one block.
+    static func blocks(of activities: [Activity], merge: Double, keyFor: (Activity) -> LaneKey?) -> [Block] {
       var blocks: [Block] = []
       for activity in activities {
-        if let last = blocks.last, last.threadID == activity.threadID, activity.startAt - last.end <= merge {
+        let key = keyFor(activity)
+        if let last = blocks.last, last.laneKey == key, activity.startAt - last.end <= merge {
           blocks[blocks.count - 1].activities.append(activity)
         } else {
-          blocks.append(Block(threadID: activity.threadID, activities: [activity]))
+          blocks.append(Block(laneKey: key, activities: [activity]))
         }
       }
       return blocks
     }
 
-    static func runs(of activities: [Activity]) -> [Run] {
+    static func runs(of activities: [Activity], laneKey: LaneKey?) -> [Run] {
       var runs: [Run] = []
       for activity in activities {
         if let last = runs.last, activity.startAt - last.end <= ParallelTimeline.runGap {
           runs[runs.count - 1].end = max(last.end, activity.endAt)
         } else {
-          runs.append(Run(threadID: activity.threadID, start: activity.startAt, end: activity.endAt))
+          runs.append(Run(laneKey: laneKey, start: activity.startAt, end: activity.endAt))
         }
       }
       return runs
@@ -618,9 +809,11 @@ extension ParallelTimeline {
       return stops.last!.t
     }
 
-    func color(_ threadID: Int64?, lit: Int64?) -> Color {
-      var color = threadID.map { shown.contains($0) } == true ? Theme.mark(threadID).foreground : Theme.ink5.opacity(0.55)
-      if let lit, lit != threadID { color = color.opacity(0.22) }
+    func color(_ laneKey: LaneKey?, lit: LaneKey?) -> Color {
+      var color = laneKey.map { shown.contains($0) } == true
+        ? Theme.mark(laneKey?.colorSeed).foreground
+        : Theme.ink5.opacity(0.55)
+      if let lit, lit != laneKey { color = color.opacity(0.22) }
       return color
     }
 
@@ -650,26 +843,57 @@ extension ParallelTimeline {
     }
   }
 
-  /// One pinned left row header: thread icon, name and day duration. Hovering lights the row, clicking opens the thread.
+  /// One pinned left row header: lane icon, name and day duration. Hovering lights the row; clicking a thread opens it.
   struct RowTitle: View {
     let model: AppModel
     let row: Row
     var compact = false
     var dimmed = false
+    var onHoverLane: (LaneKey?) -> Void = { _ in }
     @State private var hovering = false
 
+    private var titleText: String {
+      switch row.kind {
+      case .thread(let id):
+        return model.threadName(id)
+      case .app(let info):
+        return info.name
+      case .rest(let foldedCount, let unassignedCount, let grouping):
+        if foldedCount > 0 {
+          switch grouping {
+          case .threads:
+            let format = foldedCount == 1 ? "Everything else (%d thread)" : "Everything else (%d threads)"
+            return L10n.format(format, foldedCount)
+          case .apps:
+            let format = foldedCount == 1 ? "Everything else (%d app)" : "Everything else (%d apps)"
+            return L10n.format(format, foldedCount)
+          }
+        }
+        if unassignedCount > 0 {
+          return grouping == .threads
+            ? L10n.text("Everything else (unassigned)")
+            : L10n.text("Everything else (unknown app)")
+        }
+        return L10n.text("Everything else")
+      }
+    }
+
     var body: some View {
+      let iconSize: CGFloat = compact ? 18 : 20
       HStack(spacing: compact ? 6 : 8) {
-        if let id = row.threadID {
-          ThreadMark(model: model, threadID: id, size: compact ? 18 : 20)
-        } else {
+        switch row.kind {
+        case .thread(let id):
+          ThreadMark(model: model, threadID: id, size: iconSize)
+        case .app(let info):
+          PlaceGlyph(model: model, bundleID: info.bundleID, host: nil, size: iconSize)
+        case .rest:
           Image(systemName: "square.stack")
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(Theme.ink5)
-            .frame(width: compact ? 18 : 20, height: compact ? 18 : 20)
+            .frame(width: iconSize, height: iconSize)
         }
         VStack(alignment: .leading, spacing: 1) {
-          Text(row.threadID.map { model.threadName($0) } ?? L10n.text("Everything else"))
+          Text(titleText)
             .font(.ui(12, .medium))
             .foregroundStyle(Theme.ink2)
             .lineLimit(1)
@@ -686,13 +910,17 @@ extension ParallelTimeline {
       .opacity(dimmed ? 0.45 : 1)
       .background(hovering ? Theme.wash : .clear)
       .contentShape(Rectangle())
+      .help(titleText)
       .onHover { inside in
-        guard let id = row.threadID else { return }
+        guard let lane = row.laneKey else { return }
         hovering = inside
-        if inside { model.hoveredThreadID = id } else if model.hoveredThreadID == id { model.hoveredThreadID = nil }
+        onHoverLane(inside ? lane : nil)
+        if case .thread(let id) = row.kind {
+          if inside { model.hoveredThreadID = id } else if model.hoveredThreadID == id { model.hoveredThreadID = nil }
+        }
       }
       .onTapGesture {
-        guard let id = row.threadID else { return }
+        guard case .thread(let id) = row.kind else { return }
         model.section = .threads
         model.openThreadID = id
         model.refresh()

@@ -7,11 +7,25 @@ import SwiftUI
 struct TimelinePage: View {
   @Bindable var model: AppModel
   @AppStorage("timeline.zoom") private var zoom = 2.2
-  @AppStorage("timeline.columns") private var rows = 6
+  @AppStorage("timeline.rows") private var rows = 0
   @AppStorage("timeline.merge") private var merge = 5.0
+  @AppStorage("timeline.grouping") private var groupingRaw = TimelineGrouping.threads.rawValue
   @State private var jumpToLatestToken = 0
 
-  var options: TimelineOptions { TimelineOptions(zoom: zoom, rows: rows, mergeMinutes: merge) }
+  private var grouping: TimelineGrouping {
+    TimelineGrouping(rawValue: groupingRaw) ?? .threads
+  }
+
+  private var groupingBinding: Binding<TimelineGrouping> {
+    Binding(
+      get: { grouping },
+      set: { groupingRaw = $0.rawValue }
+    )
+  }
+
+  var options: TimelineOptions {
+    TimelineOptions(zoom: zoom, rows: rows, mergeMinutes: merge, grouping: grouping)
+  }
 
   var body: some View {
     if model.timeline.items.isEmpty {
@@ -58,6 +72,13 @@ struct TimelinePage: View {
         .foregroundStyle(Theme.ink4)
         .fixedSize()
       Spacer(minLength: 8)
+      Picker(L10n.text("Group by"), selection: groupingBinding) {
+        Text(L10n.text("Threads")).tag(TimelineGrouping.threads)
+        Text(L10n.text("Apps")).tag(TimelineGrouping.apps)
+      }
+      .pickerStyle(.segmented)
+      .labelsHidden()
+      .fixedSize()
       HStack(spacing: 6) {
         Text(L10n.text("Zoom"))
           .font(.ui(12))
