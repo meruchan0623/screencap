@@ -110,6 +110,99 @@ import Testing
     #expect(empty.provider == .amazonS3)
     #expect(empty.region == "us-east-1")
   }
+
+  @Test func webDAVNeedsHTTPSExceptToThisMacAndAUserName() {
+    var settings = BackupSettings()
+    settings.provider = .webDAV
+    settings.webDAVUsername = "alice"
+    settings.webDAVURL = "http://dav.example.com/remote.php/dav/files/alice/Screencap/"
+    #expect(!settings.isConfigured)
+    settings.webDAVURL = "ftp://dav.example.com/backup/"
+    #expect(!settings.isConfigured)
+    settings.webDAVURL = "http://127.0.0.1:8080/backup/"
+    #expect(settings.isConfigured)
+    #expect(settings.endpointURL?.absoluteString == "http://127.0.0.1:8080/backup/Screencap/")
+    settings.webDAVURL = " https://dav.example.com/remote.php/dav/files/alice/Screencap/ "
+    #expect(settings.isConfigured)
+    #expect(settings.endpointURL?.absoluteString == "https://dav.example.com/remote.php/dav/files/alice/Screencap/")
+    // Default subfolder is Screencap/, and a custom subfolder appends under the directory URL.
+    settings.webDAVURL = "https://dav.example.com/remote.php/dav/files/alice"
+    #expect(settings.endpointURL?.absoluteString == "https://dav.example.com/remote.php/dav/files/alice/Screencap/")
+    settings.webDAVFolder = ""
+    #expect(settings.endpointURL?.absoluteString == "https://dav.example.com/remote.php/dav/files/alice/Screencap/")
+    settings.webDAVFolder = "my-mac"
+    #expect(settings.endpointURL?.absoluteString == "https://dav.example.com/remote.php/dav/files/alice/my-mac/")
+    // No bucket or access key is needed, but a user name is.
+    #expect(settings.bucket.isEmpty && settings.accessKeyID.isEmpty)
+    settings.webDAVUsername = "  "
+    #expect(!settings.isConfigured)
+  }
+
+  @Test func webDAVSettingsRoundTripAndOlderSettingsStillLoad() throws {
+    var settings = BackupSettings()
+    settings.provider = .webDAV
+    settings.webDAVURL = "https://dav.example.com/dav/Screencap/"
+    settings.webDAVUsername = "alice@example.com"
+    #expect(try JSONDecoder().decode(BackupSettings.self, from: JSONEncoder().encode(settings)) == settings)
+
+    // Saved before WebDAV existed: the provider and the S3 fields stay, the WebDAV fields are empty.
+    let old = #"{"isEnabled":true,"provider":"Backblaze B2","bucket":"b","region":"us-west-004","accessKeyID":"k","endpoint":"","accountID":""}"#
+    let loaded = try JSONDecoder().decode(BackupSettings.self, from: Data(old.utf8))
+    #expect(loaded.provider == .backblazeB2 && loaded.isEnabled && loaded.bucket == "b" && loaded.region == "us-west-004")
+    #expect(loaded.webDAVURL.isEmpty && loaded.webDAVUsername.isEmpty)
+    let whole = try JSONDecoder().decode(Settings.self, from: Data(#"{"captureInterval":60,"backup":\#(old)}"#.utf8))
+    #expect(whole.backup == loaded && whole.captureInterval == 60)
+
+    // A provider from a newer build falls back as if none were saved, instead of losing every setting.
+    let newer = #"{"isEnabled":true,"provider":"Carrier Pigeon","endpoint":"https://0123abcd.r2.cloudflarestorage.com","bucket":"b"}"#
+    let fallback = try JSONDecoder().decode(BackupSettings.self, from: Data(newer.utf8))
+    #expect(fallback.provider == .cloudflareR2 && fallback.bucket == "b")
+  }
+}
+
+@Suite struct BackupStoresTests {
+  func s3() -> BackupSettings {
+    var settings = BackupSettings()
+    settings.provider = .other
+    settings.endpoint = "https://s3.example.com"
+    settings.bucket = "backups"
+    settings.accessKeyID = "AKIDEXAMPLE"
+    return settings
+  }
+
+  func webDAV() -> BackupSettings {
+    var settings = BackupSettings()
+    settings.provider = .webDAV
+    settings.webDAVURL = "https://dav.example.com/remote.php/dav/files/alice/Screencap"
+    settings.webDAVUsername = "alice"
+    return settings
+  }
+
+  @Test func eachProviderGetsItsOwnClientAndKeychainItem() throws {
+    #expect(BackupStores.make(settings: s3(), secret: "secret") is S3Client)
+    let client = try #require(BackupStores.make(settings: webDAV(), secret: "app password") as? WebDAVClient)
+    #expect(client.base.absoluteString == "https://dav.example.com/remote.php/dav/files/alice/Screencap/")
+    #expect(client.authorization == "Basic " + Data("alice:app password".utf8).base64EncodedString())
+    #expect(BackupStores.secretAccount(for: .webDAV) == .backupWebDAVPassword)
+    #expect(BackupProvider.allCases.filter { $0 != .webDAV }.allSatisfy { BackupStores.secretAccount(for: $0) == .backupSecretKey })
+    #expect(BackupStores.concurrency(for: .webDAV) < BackupStores.concurrency(for: .amazonS3))
+  }
+
+  @Test func incompleteOrUnsafeSettingsMakeNoClient() {
+    #expect(BackupStores.make(settings: webDAV(), secret: nil) == nil)
+    #expect(BackupStores.make(settings: s3(), secret: nil) == nil)
+    var plain = webDAV()
+    plain.webDAVURL = "http://dav.example.com/backup/"
+    #expect(BackupStores.make(settings: plain, secret: "pw") == nil)
+    var nameless = webDAV()
+    nameless.webDAVUsername = ""
+    #expect(BackupStores.make(settings: nameless, secret: "pw") == nil)
+    // WebDAV fields filled in while an S3 provider is chosen do not make a WebDAV client.
+    var switched = webDAV()
+    switched.provider = .amazonS3
+    #expect(BackupStores.make(settings: switched, secret: "pw") == nil)
+    #expect(WebDAVClient(settings: s3(), secret: "pw") == nil)
+  }
 }
 
 @Suite struct FrameFileTests {

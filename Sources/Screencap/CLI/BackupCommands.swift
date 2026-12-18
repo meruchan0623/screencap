@@ -6,14 +6,19 @@ import ScreencapCore
 /// Backup from the command line, for checks and recovery:
 ///
 ///   Screencap backup-once --store DIR [--endpoint URL --bucket B --region R --access-key ID]
-///   Screencap restore --to DIR [same bucket options]
+///   Screencap backup-once --store DIR [--webdav-url URL --webdav-user NAME]
+///   Screencap restore --to DIR [same bucket or WebDAV options]
 ///   Screencap compare-stores --store SOURCE --restored COPY
 ///
-/// The secret comes from `SCREENCAP_BACKUP_SECRET` or the Keychain, the encryption key from
-/// `SCREENCAP_BACKUP_RECOVERY_KEY` (its recovery text) or the Keychain.
+/// Without options the saved settings are used. The secret (S3 secret access key or WebDAV password) comes from
+/// `SCREENCAP_BACKUP_SECRET` or the Keychain, the encryption key from `SCREENCAP_BACKUP_RECOVERY_KEY` (its recovery
+/// text) or the Keychain.
 enum BackupCommands {
-  static func client(_ option: (String) -> String?) async throws -> (S3Client, BackupKey) {
+  static func client(_ option: (String) -> String?) async throws -> (store: any ObjectStore, key: BackupKey, concurrency: Int) {
     var settings = SettingsStore().current.backup
+    if option("--endpoint") != nil, option("--webdav-url") != nil {
+      throw CocoaError(.featureUnsupported, userInfo: [NSLocalizedDescriptionKey: "give --endpoint (S3) or --webdav-url, not both"])
+    }
     if let endpoint = option("--endpoint") {
       settings.provider = .other
       settings.endpoint = endpoint
@@ -21,22 +26,38 @@ enum BackupCommands {
     if let bucket = option("--bucket") { settings.bucket = bucket }
     if let region = option("--region") { settings.region = region }
     if let access = option("--access-key") { settings.accessKeyID = access }
-    let secret = ProcessInfo.processInfo.environment["SCREENCAP_BACKUP_SECRET"] ?? Keychain.readString(.backupSecretKey)
-    guard let client = S3Client(settings: settings, secret: secret) else {
-      throw CocoaError(.featureUnsupported, userInfo: [NSLocalizedDescriptionKey: "backup is not configured (endpoint, bucket, access key, secret)"])
+    if let url = option("--webdav-url") {
+      settings.provider = .webDAV
+      settings.webDAVURL = url
     }
+    if let user = option("--webdav-user") {
+      settings.provider = .webDAV
+      settings.webDAVUsername = user
+    }
+    if let folder = option("--webdav-folder") {
+      settings.provider = .webDAV
+      settings.webDAVFolder = folder
+    }
+    let secret = ProcessInfo.processInfo.environment["SCREENCAP_BACKUP_SECRET"] ?? BackupStores.storedSecret(for: settings.provider)
+    guard let store = BackupStores.make(settings: settings, secret: secret) else {
+      let needs = settings.provider == .webDAV
+        ? "--webdav-url (https://, or http:// to this Mac), --webdav-user, the password"
+        : "endpoint, bucket, access key, secret"
+      throw CocoaError(.featureUnsupported, userInfo: [NSLocalizedDescriptionKey: "backup is not configured (\(needs))"])
+    }
+    let concurrency = BackupStores.concurrency(for: settings.provider)
     if let text = ProcessInfo.processInfo.environment["SCREENCAP_BACKUP_RECOVERY_KEY"] {
       guard let key = BackupKey(recoveryText: text) else { throw CocoaError(.coderInvalidValue) }
-      return (client, key)
+      return (store, key, concurrency)
     }
-    return (client, try await BackupKeyStore.loadOrCreate(for: client))
+    return (store, try await BackupKeyStore.loadOrCreate(for: store), concurrency)
   }
 
   /// Queues a day file for every UTC day with captures and a snapshot, then drains the outbox until nothing is due.
   static func backupOnce(location: StoreLocation, option: (String) -> String?) async throws {
     let database = try location.openDatabase()
-    let (client, key) = try await client(option)
-    let service = BackupService(database: database, location: location, store: client, key: key)
+    let (store, key, concurrency) = try await client(option)
+    let service = BackupService(database: database, location: location, store: store, key: key, concurrency: concurrency)
     let days = Set(try database.focusedCaptures(from: 0).map { BackupKeys.day($0.at) }).sorted()
     for day in days { try database.enqueueBackup(.rows, objectKey: BackupKeys.rows(day: day)) }
     try database.enqueueBackup(.snapshot, objectKey: BackupKeys.snapshot(week: BackupKeys.week(Date().timeIntervalSince1970)))
@@ -52,8 +73,8 @@ enum BackupCommands {
   }
 
   static func restore(to target: StoreLocation, option: (String) -> String?) async throws {
-    let (client, key) = try await client(option)
-    let report = try await BackupRestore(store: client, key: key).restore(into: target)
+    let (store, key, _) = try await client(option)
+    let report = try await BackupRestore(store: store, key: key).restore(into: target)
     print(
       "restore: snapshot \(report.snapshot ?? "none"), \(report.dayFiles) day files applied, \(report.skippedDayFiles) older than the snapshot, "
         + "\(report.frames) frames, \(report.missingFrames) never uploaded, \(report.deletedCaptures) deleted captures and "

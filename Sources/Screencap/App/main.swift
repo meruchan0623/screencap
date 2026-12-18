@@ -6,7 +6,7 @@ import ScreencapCore
 //   Screencap [--store DIR] [--view-only [--section canvas]]  the app; view-only shows a store without capturing into it
 //   Screencap headless --minutes N [--store DIR]  capture and understand without UI, then print a report
 //   Screencap replay --data DIR --store DIR [--export DIR] [--cache DIR]  run understanding over imported captures
-//   Screencap backup-once [--store DIR]          drain the backup outbox once
+//   Screencap backup-once [--store DIR]          drain the backup outbox once (S3 flags, or --webdav-url URL --webdav-user NAME)
 //   Screencap restore --to DIR [--store DIR]     restore a backup into an empty store
 //   Screencap understand --store DIR [--from-scratch] [--local] [--boundary-threshold P] [--cache DIR]   run understanding over a store's captures (a copy, from scratch);
 //                                                 --cache keeps model replies in DIR, which must lie outside the store

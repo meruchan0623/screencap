@@ -9,6 +9,9 @@ public enum Keychain {
     /// The key for the person's own model service (`AnalysisSettings`); may be absent for a model on this Mac.
     case analysisKey = "analysis-api-key"
     case backupSecretKey = "backup-secret-access-key"
+    /// The WebDAV password (often an app password the service makes), kept apart from the S3 secret so switching
+    /// between the two keeps both.
+    case backupWebDAVPassword = "backup-webdav-password"
     /// The backup encryption key. It stays on this Mac: an iCloud Keychain item needs a keychain entitlement from a
     /// provisioning profile, which the Developer ID build lacks (`errSecMissingEntitlement`). The recovery key moves it.
     case backupEncryptionKey = "backup-encryption-key"

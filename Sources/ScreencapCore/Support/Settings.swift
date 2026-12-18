@@ -139,11 +139,13 @@ public enum AppLanguage: String, Sendable, Equatable, Codable, CaseIterable {
 }
 
 /// Where the backup goes. The named providers build their endpoint from one value, the region or the account;
-/// `other` takes any S3-compatible endpoint.
+/// `other` takes any S3-compatible endpoint; `webDAV` is a folder on a WebDAV server (Nextcloud, Jianguoyun, a NAS).
+/// Declared in the order Settings lists them.
 public enum BackupProvider: String, Sendable, Equatable, Codable, CaseIterable {
   case amazonS3 = "Amazon S3"
   case cloudflareR2 = "Cloudflare R2"
   case backblazeB2 = "Backblaze B2"
+  case webDAV = "WebDAV"
   case other = "Other"
 
   /// The provider an endpoint belongs to, for settings saved by builds that stored only the endpoint.
@@ -172,6 +174,12 @@ public struct BackupSettings: Sendable, Equatable, Codable {
   /// The bucket's region, such as `eu-central-1` on Amazon S3 or `us-west-004` on Backblaze B2.
   public var region = "us-east-1"
   public var accessKeyID = ""
+  /// The WebDAV directory URL, such as `https://dav.example.com/remote.php/dav/files/alice`.
+  /// Its password is in the Keychain (`backupWebDAVPassword`).
+  public var webDAVURL = ""
+  public var webDAVUsername = ""
+  /// Subfolder under `webDAVURL` where the backup is stored; defaults to `Screencap`.
+  public var webDAVFolder = "Screencap"
 
   public init() {}
 
@@ -184,7 +192,11 @@ public struct BackupSettings: Sendable, Equatable, Codable {
     region = try c.decodeIfPresent(String.self, forKey: .region) ?? defaults.region
     accessKeyID = try c.decodeIfPresent(String.self, forKey: .accessKeyID) ?? defaults.accessKeyID
     accountID = try c.decodeIfPresent(String.self, forKey: .accountID) ?? defaults.accountID
-    if let provider = try c.decodeIfPresent(BackupProvider.self, forKey: .provider) {
+    webDAVURL = try c.decodeIfPresent(String.self, forKey: .webDAVURL) ?? defaults.webDAVURL
+    webDAVUsername = try c.decodeIfPresent(String.self, forKey: .webDAVUsername) ?? defaults.webDAVUsername
+    webDAVFolder = try c.decodeIfPresent(String.self, forKey: .webDAVFolder) ?? defaults.webDAVFolder
+    // A provider this build does not know (saved by a newer one) falls back like a missing one.
+    if let provider = (try? c.decodeIfPresent(BackupProvider.self, forKey: .provider)) ?? nil {
       self.provider = provider
     } else if endpoint.isEmpty {
       region = defaults.region
@@ -204,23 +216,50 @@ public struct BackupSettings: Sendable, Equatable, Codable {
     case .cloudflareR2: return account.isEmpty ? "" : "https://\(account).r2.cloudflarestorage.com"
     case .backblazeB2: return region.isEmpty ? "" : "https://s3.\(region).backblazeb2.com"
     case .other: return endpoint.trimmingCharacters(in: .whitespaces)
+    case .webDAV: return webDAVURL.trimmingCharacters(in: .whitespaces)
     }
   }
 
   /// The region requests are signed for: R2 takes `auto`.
   public var signingRegion: String { provider == .cloudflareR2 ? "auto" : Self.label(region) }
 
-  /// The endpoint as a URL when it is safe to send to: HTTPS, or plain HTTP only to this Mac (a local MinIO).
+  /// The endpoint (for WebDAV, the folder) as a URL when it is safe to send to: HTTPS, or plain HTTP only to this
+  /// Mac (a local MinIO or test server). A password or secret never goes over plain HTTP to another machine.
   public var endpointURL: URL? {
     guard let url = URL(string: resolvedEndpoint), let host = url.host(), !host.isEmpty else { return nil }
-    switch url.scheme?.lowercased() {
-    case "https": return url
-    case "http": return ["localhost", "127.0.0.1", "::1"].contains(host) ? url : nil
-    default: return nil
+    let safeURL: URL? = switch url.scheme?.lowercased() {
+    case "https": url
+    case "http": ["localhost", "127.0.0.1", "::1"].contains(host) ? url : nil
+    default: nil
+    }
+    guard let safeURL else { return nil }
+    return provider == .webDAV ? webDAVFolderURL(safeURL) : safeURL
+  }
+
+  public var isConfigured: Bool {
+    switch provider {
+    case .webDAV: endpointURL != nil && !webDAVUsername.trimmingCharacters(in: .whitespaces).isEmpty
+    default: endpointURL != nil && !bucket.isEmpty && !accessKeyID.isEmpty
     }
   }
 
-  public var isConfigured: Bool { endpointURL != nil && !bucket.isEmpty && !accessKeyID.isEmpty }
+  /// Appends `webDAVFolder` (defaulting to `Screencap`) under `url` and ensures a trailing `/`.
+  /// Avoids duplicating the final component if `url` already ends with the same folder name.
+  func webDAVFolderURL(_ url: URL) -> URL {
+    let rawFolder = webDAVFolder.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "/")))
+    let folder = rawFolder.isEmpty ? "Screencap" : rawFolder
+    let folderParts = folder.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+    var resolved = url
+    let existingParts = resolved.pathComponents.filter { $0 != "/" }
+    if existingParts.suffix(folderParts.count) != folderParts[...] {
+      for part in folderParts {
+        resolved = resolved.appendingPathComponent(part, isDirectory: true)
+      }
+    }
+    var components = URLComponents(url: resolved, resolvingAgainstBaseURL: false) ?? URLComponents()
+    if !components.percentEncodedPath.hasSuffix("/") { components.percentEncodedPath += "/" }
+    return components.url ?? resolved
+  }
 
   static func label(_ text: String) -> String {
     text.lowercased().filter { ($0.isASCII && ($0.isLetter || $0.isNumber)) || $0 == "-" }

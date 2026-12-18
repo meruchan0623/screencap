@@ -43,7 +43,7 @@ public enum BackupKeyError: Error, CustomStringConvertible {
   case bucketHasBackup
 
   public var description: String {
-    "The bucket already holds a backup sealed with another key. Enter its recovery key in Settings."
+    "The bucket or folder already holds a backup sealed with another key. Enter its recovery key in Settings."
   }
 }
 
