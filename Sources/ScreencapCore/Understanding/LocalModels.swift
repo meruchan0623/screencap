@@ -69,6 +69,13 @@ public struct FallbackWriter: TextModel {
 
   public var readsImages: Bool { !useLocal() && primary.readsImages }
 
+  public var isSemantic: Bool { !useLocal() && primary.isSemantic }
+
+  public func semanticJSON(content: [StatePart], keys: [String], purpose: String) async throws -> TextResult? {
+    guard !useLocal() else { return nil }
+    return try await primary.semanticJSON(content: content, keys: keys, purpose: purpose)
+  }
+
   public func json(content: [StatePart], keys: [String], purpose: String) async throws -> TextResult {
     if useLocal() { return try await local.json(content: content, keys: keys, purpose: purpose) }
     do {
@@ -109,7 +116,7 @@ public struct LocalDecider: DecisionModel {
       case (.noul, .threads(let threads)?):
         let pair = key.split(separator: "_").compactMap { Int($0) }
         let same = pair.count == 2 && pair.allSatisfy { threads.indices.contains($0) }
-          && LocalJudge.sameThreadName(threads[pair[0]].name, threads[pair[1]].name)
+          && LocalJudge.shouldMerge(threads[pair[0]], threads[pair[1]])
         answers[key] = .noul(same ? 0.95 : 0.02)
       case (.noul, _):
         answers[key] = .noul(0.1)
@@ -263,26 +270,45 @@ enum LocalJudge {
     }
   }
 
-  /// The thread an activity belongs to: a thread whose name the activity's cut-short project name starts, the one
-  /// named the way its place is named (in either language), or one whose name contains the place's name.
+  /// The thread an activity belongs to: structured `placeKeys` first (surviving LLM-rewritten semantic names),
+  /// then a cut-short project hint, then exact normalized name, then CJK (>=2) or Latin substring/prefix match.
   static func thread(for captures: [Capture], among threads: [ActivityThread]) -> Int64? {
     let reading = LocalReading(captures)
     guard !reading.isEmpty, !threads.isEmpty else { return nil }
     let names = Set([reading.threadName(chinese: true), reading.threadName(chinese: false), reading.displayName].map(normalized))
     let display = normalized(reading.displayName)
+    let mainKey = reading.place.isNeutral ? "" : reading.mainKey
+    let specificKey = !mainKey.isEmpty && LocalPlace.isSpecificThreadKey(mainKey)
+    let hint = reading.projectHint.map(normalized)
     var best: (score: Int, thread: ActivityThread)?
     for thread in threads {
       guard let id = thread.id, id >= 0 else { continue }
       let name = normalized(thread.name)
-      guard !name.isEmpty else { continue }
       var score = 0
-      if let hint = reading.projectHint.map(normalized), hint.count >= 3, name.hasPrefix(hint) {
-        // The project a cut-short title names says more than the app it was cut in.
-        score = 4
-      } else if names.contains(name) {
-        score = 3
-      } else if display.count >= 4, name.count >= 4, name.contains(display) || display.contains(name) {
-        score = 1
+      if specificKey, thread.placeKeys.contains(mainKey) {
+        if mainKey.hasPrefix("project:") || mainKey.hasPrefix("doc:") {
+          score = 6
+        } else if mainKey.hasPrefix("site:") {
+          score = 5
+        } else {
+          score = 4
+        }
+      }
+      if let hint, hint.count >= 3 {
+        let keyHit = thread.placeKeys.contains {
+          $0.hasPrefix("project:") && normalized(String($0.dropFirst(8))).hasPrefix(hint)
+        }
+        if keyHit || (!name.isEmpty && name.hasPrefix(hint)) {
+          // The project a cut-short title names says more than the app it was cut in.
+          score = max(score, 5)
+        }
+      }
+      if !name.isEmpty {
+        if names.contains(name) {
+          score = max(score, 3)
+        } else if nameMatches(display: display, threadName: name) {
+          score = max(score, 2)
+        }
       }
       guard score > 0 else { continue }
       if best == nil || score > best!.score || (score == best!.score && thread.lastSeenAt > best!.thread.lastSeenAt) {
@@ -292,13 +318,48 @@ enum LocalJudge {
     return best?.thread.id
   }
 
+  /// Whether `display` matches `threadName` after normalization: CJK names need >=2 chars (so 微信/钉钉/飞书
+  /// match semantic names), Latin names need >=4 chars for substring or >=2 chars at a script boundary prefix
+  /// (so `qq` matches `qq日常沟通` without matching inside unrelated ASCII words).
+  static func nameMatches(display: String, threadName: String) -> Bool {
+    guard !display.isEmpty, !threadName.isEmpty else { return false }
+    if containsCJK(display) {
+      return display.count >= 2 && threadName.count >= 2 && (threadName.contains(display) || display.contains(threadName))
+    }
+    if display.count >= 4, threadName.count >= 4, threadName.contains(display) || display.contains(threadName) {
+      return true
+    }
+    if display.count >= 2, threadName.hasPrefix(display) {
+      guard let next = threadName.dropFirst(display.count).first else { return true }
+      return !next.isASCII || !next.isLetter
+    }
+    return false
+  }
+
+  static func shouldMerge(_ a: ActivityThread, _ b: ActivityThread) -> Bool {
+    if sameThreadName(a.name, b.name) { return true }
+    let keysA = Set(a.placeKeys.filter(LocalPlace.isSpecificThreadKey))
+    if !keysA.isEmpty, b.placeKeys.contains(where: { keysA.contains($0) }) { return true }
+    return false
+  }
+
   static func sameThreadName(_ a: String, _ b: String) -> Bool {
     let (x, y) = (normalized(a), normalized(b))
     return !x.isEmpty && x == y
   }
 
   static func normalized(_ text: String) -> String {
-    String(text.lowercased().unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) })
+    let ignored = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters).union(.symbols)
+    return String(text.lowercased().unicodeScalars.filter { !ignored.contains($0) })
+  }
+
+  static func containsCJK(_ text: String) -> Bool {
+    text.unicodeScalars.contains { scalar in
+      switch scalar.value {
+      case 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0x20000...0x2A6DF: true
+      default: false
+      }
+    }
   }
 }
 

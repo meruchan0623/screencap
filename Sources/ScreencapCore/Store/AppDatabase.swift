@@ -266,6 +266,13 @@ public final class AppDatabase: Sendable {
     // Hour and day summaries of what was on screen, their search index, and what the model calls cost
     // (`AppDatabase+Digests.swift`).
     migrator.registerMigration("v12-period-digests") { db in try createPeriodDigests(db) }
+    // Structured place keys (`project:`, `site:`, `doc:`, `app:`) observed on a thread so local matching
+    // stays stable even after an LLM writes a natural-language thread name.
+    migrator.registerMigration("v13-thread-place-keys") { db in
+      try db.alter(table: "thread") { t in
+        t.add(column: "placeKeys", .jsonText).notNull().defaults(to: "[]")
+      }
+    }
     return migrator
   }
 }

@@ -567,26 +567,40 @@ public actor UnderstandingEngine {
   func assignThread(_ activity: Activity) async throws {
     guard let id = activity.id, let caption = activity.caption else { return }
     let evidence = try activityEvidence(activity)
-    let threads = try database.liveThreads(now: activity.startAt, days: config.liveThreadDays)
+    var threads = try database.liveThreads(now: activity.startAt, days: config.liveThreadDays)
+    try backfillPlaceKeys(for: &threads)
+    let reading = LocalReading(evidence.captures.map(\.capture))
+    let placeKey = (!reading.isEmpty && !reading.place.isNeutral && !reading.mainKey.isEmpty) ? reading.mainKey : nil
     var chosen: ActivityThread?
     var probability: Double?
     var decision: DecisionRecord?
     if !threads.isEmpty {
-      var state: [StatePart] = [
-        .text(Questions.quoted(evidence.text(ocrLimit: 200)) + (caption.isEmpty ? "" : "\nSummary: \(caption)")),
-        .facts(.activity(evidence.captures, threads: threads)),
-      ]
-      if decidesWithImages { state += try images(of: evidence).map { .image($0) } }
-      let result = try await decider.decide(state: state, questions: [("thread", .choice(Questions.thread, threadOptions(threads)))])
-      guard let answer = result.answers["thread"]?.choice else { throw ModelError.malformed("thread answer") }
-      probability = answer.probability
-      chosen = threads.first { "t\($0.id ?? -1)" == answer.key }
-      decision = DecisionRecord(kind: "thread", subject: "activity:\(id)", answer: answer.key, probability: answer.probability, usage: result.usage, at: Date().timeIntervalSince1970)
+      if let semantic = try await semanticThreadChoice(
+        activity: activity, evidence: evidence, caption: caption, placeKey: placeKey, threads: threads)
+      {
+        chosen = semantic.chosen
+        probability = 0.9
+        decision = DecisionRecord(
+          kind: "thread", subject: "activity:\(id)", answer: semantic.key, probability: 0.9,
+          usage: semantic.usage, at: Date().timeIntervalSince1970)
+      } else {
+        var state: [StatePart] = [
+          .text(Questions.quoted(evidence.text(ocrLimit: 200)) + (caption.isEmpty ? "" : "\nSummary: \(caption)")),
+          .facts(.activity(evidence.captures, threads: threads)),
+        ]
+        if decidesWithImages { state += try images(of: evidence).map { .image($0) } }
+        let result = try await decider.decide(state: state, questions: [("thread", .choice(Questions.thread, threadOptions(threads)))])
+        guard let answer = result.answers["thread"]?.choice else { throw ModelError.malformed("thread answer") }
+        probability = answer.probability
+        chosen = threads.first { "t\($0.id ?? -1)" == answer.key }
+        decision = DecisionRecord(kind: "thread", subject: "activity:\(id)", answer: answer.key, probability: answer.probability, usage: result.usage, at: Date().timeIntervalSince1970)
+      }
     }
     var thread =
       chosen
       ?? ActivityThread(name: "", summary: "", createdAt: activity.startAt, lastSeenAt: activity.endAt)
     if !caption.isEmpty { thread.captions = Array((thread.captions + [caption]).suffix(ThreadCard.captionMemory)) }
+    if let placeKey, !thread.placeKeys.contains(placeKey) { thread.placeKeys.append(placeKey) }
     thread.activityCount += 1
     var card: ActivityThread?
     if thread.activityCount <= 2 || thread.activityCount % 4 == 0, !thread.captions.isEmpty {
@@ -596,7 +610,7 @@ public actor UnderstandingEngine {
     try database.assign(
       ThreadAssignment(
         activityID: id, threadID: chosen?.id, probability: probability, caption: caption, startAt: activity.startAt,
-        endAt: activity.endAt, card: card),
+        endAt: activity.endAt, card: card, placeKey: placeKey),
       decision: decision)
   }
 
@@ -652,11 +666,23 @@ public actor UnderstandingEngine {
 
   /// Asks the thread question for an activity with some threads left out. Returns nil for a new thread.
   public func chooseThread(for activity: Activity, excluding excluded: [Int64]) async throws -> Int64? {
-    let threads = try database.liveThreads(now: activity.startAt, days: config.liveThreadDays).filter {
+    var threads = try database.liveThreads(now: activity.startAt, days: config.liveThreadDays).filter {
       !excluded.contains($0.id ?? -1)
     }
     guard !threads.isEmpty else { return nil }
+    try backfillPlaceKeys(for: &threads)
     let evidence = try activityEvidence(activity)
+    let reading = LocalReading(evidence.captures.map(\.capture))
+    let placeKey = (!reading.isEmpty && !reading.place.isNeutral && !reading.mainKey.isEmpty) ? reading.mainKey : nil
+    if let semantic = try await semanticThreadChoice(
+      activity: activity, evidence: evidence, caption: activity.caption, placeKey: placeKey, threads: threads)
+    {
+      try database.record(
+        DecisionRecord(
+          kind: "thread-reask", subject: "activity:\(activity.id ?? 0)", answer: semantic.key, probability: 0.9,
+          usage: semantic.usage, at: Date().timeIntervalSince1970))
+      return semantic.chosen?.id
+    }
     var state: [StatePart] = [
       .text(Questions.quoted(evidence.text(ocrLimit: 200)) + (activity.caption.map { $0.isEmpty ? "" : "\nSummary: \($0)" } ?? "")),
       .facts(.activity(evidence.captures, threads: threads)),
@@ -679,31 +705,130 @@ public actor UnderstandingEngine {
     guard let open = try database.latestActivity(), open.isOpen, let id = open.id, open.captureCount >= 3,
       open.threadID == nil, try database.decision(kind: "thread-provisional", subject: "activity:\(id)") == nil
     else { return 0 }
-    let threads = try database.liveThreads(now: open.startAt, days: config.liveThreadDays)
+    var threads = try database.liveThreads(now: open.startAt, days: config.liveThreadDays)
     guard !threads.isEmpty else { return 0 }
-    let result: DecisionResult
+    try backfillPlaceKeys(for: &threads)
+    let evidence: ActivityEvidence
     do {
-      let evidence = try activityEvidence(open)
-      var state: [StatePart] = [.text(Questions.quoted(evidence.text(ocrLimit: 200))), .facts(.activity(evidence.captures, threads: threads))]
-      if decidesWithImages { state += try images(of: evidence).map { .image($0) } }
-      result = try await decider.decide(state: state, questions: [("thread", .choice(Questions.thread, threadOptions(threads)))])
+      evidence = try activityEvidence(open)
     } catch where Self.isItemFailure(error) {
-      // The provisional label is a hint for the open activity; one failure settles it, and the final thread follows.
       try database.record(DecisionRecord(kind: "thread-provisional", subject: "activity:\(id)", answer: "error: \(error)", probability: nil, model: UnderstandingModels.localModel, inputTokens: 0, costUSD: 0, latencyMS: 0, createdAt: now))
       return 0
     }
-    guard let answer = result.answers["thread"]?.choice else { return 0 }
-    try database.record(DecisionRecord(kind: "thread-provisional", subject: "activity:\(id)", answer: answer.key, probability: answer.probability, usage: result.usage, at: now))
+    let reading = LocalReading(evidence.captures.map(\.capture))
+    let placeKey = (!reading.isEmpty && !reading.place.isNeutral && !reading.mainKey.isEmpty) ? reading.mainKey : nil
+    let answerKey: String
+    let answerProbability: Double
+    let answerUsage: ModelUsage
+    if let semantic = try await semanticThreadChoice(
+      activity: open, evidence: evidence, caption: nil, placeKey: placeKey, threads: threads)
+    {
+      answerKey = semantic.key
+      answerProbability = 0.9
+      answerUsage = semantic.usage
+    } else {
+      let result: DecisionResult
+      do {
+        var state: [StatePart] = [.text(Questions.quoted(evidence.text(ocrLimit: 200))), .facts(.activity(evidence.captures, threads: threads))]
+        if decidesWithImages { state += try images(of: evidence).map { .image($0) } }
+        result = try await decider.decide(state: state, questions: [("thread", .choice(Questions.thread, threadOptions(threads)))])
+      } catch where Self.isItemFailure(error) {
+        // The provisional label is a hint for the open activity; one failure settles it, and the final thread follows.
+        try database.record(DecisionRecord(kind: "thread-provisional", subject: "activity:\(id)", answer: "error: \(error)", probability: nil, model: UnderstandingModels.localModel, inputTokens: 0, costUSD: 0, latencyMS: 0, createdAt: now))
+        return 0
+      }
+      guard let answer = result.answers["thread"]?.choice else { return 0 }
+      answerKey = answer.key
+      answerProbability = answer.probability
+      answerUsage = result.usage
+    }
+    try database.record(DecisionRecord(kind: "thread-provisional", subject: "activity:\(id)", answer: answerKey, probability: answerProbability, usage: answerUsage, at: now))
     // Re-read: the activity may have grown or closed while the question was out.
     guard var current = try database.activity(id: id), current.isOpen, current.threadID == nil,
-      let thread = threads.first(where: { "t\($0.id ?? -1)" == answer.key })
+      let thread = threads.first(where: { "t\($0.id ?? -1)" == answerKey })
     else { return 1 }
     current.threadID = thread.id
-    current.threadProbability = answer.probability
+    current.threadProbability = answerProbability
     current.isThreadProvisional = true
     try database.update(current)
     return 1
   }
+
+  /// Backfills structured `placeKeys` for legacy threads created before `v13-thread-place-keys`, so local matching
+  /// and merges work immediately on historical data.
+  func backfillPlaceKeys(for threads: inout [ActivityThread]) throws {
+    for index in threads.indices where threads[index].placeKeys.isEmpty {
+      guard let id = threads[index].id else { continue }
+      let stored = try database.activities(threadID: id).suffix(3)
+      var keys: [String] = []
+      var seen: Set<String> = []
+      for activity in stored {
+        guard let captures = try? database.captures(of: activity), !captures.isEmpty else { continue }
+        let reading = LocalReading(captures)
+        guard !reading.isEmpty, !reading.place.isNeutral, !reading.mainKey.isEmpty else { continue }
+        if seen.insert(reading.mainKey).inserted { keys.append(reading.mainKey) }
+      }
+      guard !keys.isEmpty else { continue }
+      try database.setThreadPlaceKeys(keys, threadID: id)
+      threads[index].placeKeys = keys
+    }
+  }
+
+  /// Asks the configured LLM writer to match an activity against the most recently active candidate threads.
+  /// Returns nil when no LLM is configured, when the LLM fails, or when the reply is not a valid option,
+  /// allowing the caller to fall back cleanly to `LocalDecider`.
+  func semanticThreadChoice(
+    activity: Activity, evidence: ActivityEvidence, caption: String?, placeKey: String?, threads: [ActivityThread]
+  ) async throws -> (chosen: ActivityThread?, key: String, usage: ModelUsage)? {
+    guard writer.isSemantic, !threads.isEmpty else { return nil }
+    let candidates = Array(threads.sorted { $0.lastSeenAt > $1.lastSeenAt }.prefix(Self.semanticCandidateLimit))
+    var activityLines: [String] = []
+    if let title = activity.title, !title.isEmpty { activityLines.append("Title: \(title)") }
+    if let caption, !caption.isEmpty {
+      activityLines.append("Summary: \(caption)")
+      if let places = evidence.timeByPlace { activityLines.append(places) }
+    } else {
+      activityLines.append(evidence.text(ocrLimit: 140))
+    }
+    if let placeKey { activityLines.append("Primary key: \(placeKey)") }
+    let threadLines = candidates.compactMap { thread -> String? in
+      guard let id = thread.id else { return nil }
+      var parts = ["t\(id): \(thread.name)"]
+      if !thread.summary.isEmpty { parts.append(thread.summary) }
+      let recent = thread.captions.suffix(2)
+      if !recent.isEmpty { parts.append("recent: \(recent.joined(separator: "; "))") }
+      if !thread.includes.isEmpty { parts.append("includes: \(thread.includes.suffix(2).joined(separator: "; "))") }
+      if !thread.excludes.isEmpty { parts.append("not: \(thread.excludes.suffix(2).joined(separator: "; "))") }
+      return parts.joined(separator: " | ")
+    }
+    let prompt =
+      Questions.semanticThread
+      + "Activity:\n" + Questions.quoted(activityLines.joined(separator: "\n"))
+      + "\n\nCandidate threads:\n" + threadLines.joined(separator: "\n")
+    guard let result = try await writer.semanticJSON(content: [.text(prompt)], keys: ["thread"], purpose: "thread-assign") else {
+      return nil
+    }
+    guard let raw = result.values["thread"] else { return nil }
+    let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'`"))).lowercased()
+    if cleaned == Questions.newThreadKey {
+      return (nil, Questions.newThreadKey, result.usage)
+    }
+    let targetID: Int64?
+    if cleaned.hasPrefix("t"), let parsed = Int64(cleaned.dropFirst()) {
+      targetID = parsed
+    } else if let parsed = Int64(cleaned) {
+      targetID = parsed
+    } else {
+      targetID = nil
+    }
+    guard let targetID, let matched = candidates.first(where: { $0.id == targetID }) else {
+      Log.understanding.notice("thread-assign returned unrecognized option, falling back to local decider")
+      return nil
+    }
+    return (matched, "t\(targetID)", result.usage)
+  }
+
+  static let semanticCandidateLimit = 40
 
   // MARK: - Nightly merge
 
@@ -717,12 +842,24 @@ public actor UnderstandingEngine {
   /// night. Every pair of live threads would grow with their square, to about 32,000 questions a night at the thread
   /// question's 254 options.
   @discardableResult
-  public func mergeThreads(now: Double, threshold: Double = 0.9) async throws -> Int {
-    let threads = try database.liveThreads(now: now, days: config.liveThreadDays)
-    guard threads.count >= 2 else { return 0 }
+  public func mergeThreads(
+    now: Double, threshold: Double = 0.9, from startAt: Double? = nil, to endAt: Double? = nil,
+    forceAll: Bool = false
+  ) async throws -> Int {
+    let scoped = startAt != nil || endAt != nil
+    var loaded =
+      scoped
+      ? try database.activeThreads(from: startAt ?? 0, to: endAt ?? now)
+      : try database.liveThreads(now: now, days: config.liveThreadDays)
+    guard loaded.count >= 2 else { return 0 }
+    try backfillPlaceKeys(for: &loaded)
+    let threads = loaded
     let texts = threads.map(ThreadCard.mergeText)
-    let compared = try database.meta(Self.comparedCardsKey).flatMap { try? JSONDecoder().decode([String: String].self, from: Data($0.utf8)) } ?? [:]
-    let changed = threads.indices.map { compared[String(threads[$0].id ?? 0)] != Self.digest(texts[$0]) }
+    let compared =
+      (forceAll || scoped)
+      ? [:]
+      : (try database.meta(Self.comparedCardsKey).flatMap { try? JSONDecoder().decode([String: String].self, from: Data($0.utf8)) } ?? [:])
+    let changed = threads.indices.map { forceAll || scoped || compared[String(threads[$0].id ?? 0)] != Self.digest(texts[$0]) }
     var questions: [(key: String, question: DecisionQuestion)] = []
     for i in 0..<threads.count {
       for j in (i + 1)..<threads.count where changed[i] || changed[j] {
@@ -765,10 +902,23 @@ public actor UnderstandingEngine {
       }
       return x
     }
+    func unite(_ a: Int, _ b: Int) {
+      let (ra, rb) = (find(a), find(b))
+      if ra != rb { parent[max(ra, rb)] = min(ra, rb) }
+    }
     for (key, p) in answers.sorted(by: { $0.value > $1.value }) where p >= threshold {
       let pair = key.split(separator: "_").compactMap { Int($0) }
-      let (a, b) = (find(pair[0]), find(pair[1]))
-      if a != b { parent[max(a, b)] = min(a, b) }
+      guard pair.count == 2 else { continue }
+      unite(pair[0], pair[1])
+    }
+    var mergeModel = UnderstandingModels.localModel
+    if writer.isSemantic, changed.contains(true) {
+      let semantic = try await semanticMergeGroups(for: threads)
+      cost += semantic.cost
+      if let model = semantic.model { mergeModel = model }
+      for group in semantic.groups where group.count >= 2 {
+        for member in group.dropFirst() { unite(group[0], member) }
+      }
     }
     var groups: [Int: [Int]] = [:]
     for i in threads.indices { groups[find(i), default: []].append(i) }
@@ -781,14 +931,81 @@ public actor UnderstandingEngine {
       try database.applyCard(survivor)
       absorbed += members.count - 1
     }
-    // The cards as compared tonight; a survivor's card was rewritten, so it counts as changed next time.
-    let comparedTonight = Dictionary(uniqueKeysWithValues: threads.indices.map { (String(threads[$0].id ?? 0), Self.digest(texts[$0])) })
-    try database.setMeta(Self.comparedCardsKey, String(decoding: try JSONEncoder().encode(comparedTonight), as: UTF8.self))
+    if !scoped {
+      // The cards as compared tonight; a survivor's card was rewritten, so it counts as changed next time.
+      let comparedTonight = Dictionary(uniqueKeysWithValues: threads.indices.map { (String(threads[$0].id ?? 0), Self.digest(texts[$0])) })
+      try database.setMeta(Self.comparedCardsKey, String(decoding: try JSONEncoder().encode(comparedTonight), as: UTF8.self))
+    }
     try database.record(
       DecisionRecord(
-        kind: "merge", subject: "night:\(config.clock.day(now))", answer: "\(absorbed) of \(questions.count) pairs", probability: nil,
-        model: UnderstandingModels.localModel, inputTokens: 0, costUSD: cost, latencyMS: 0, createdAt: now))
+        kind: "merge", subject: scoped ? "range:\(config.clock.day(startAt ?? now))..\(config.clock.day(endAt ?? now))" : "night:\(config.clock.day(now))",
+        answer: "\(absorbed) of \(questions.count) pairs", probability: nil,
+        model: mergeModel, inputTokens: 0, costUSD: cost, latencyMS: 0, createdAt: now))
     return absorbed
+  }
+
+  /// Asks the configured LLM writer to identify duplicate/near-duplicate thread groups in compact batches.
+  /// Any error falls back silently to the local merge pairs already collected.
+  func semanticMergeGroups(for threads: [ActivityThread]) async throws -> (groups: [[Int]], cost: Double, model: String?) {
+    guard writer.isSemantic, threads.count >= 2 else { return ([], 0, nil) }
+    let indexByID = Dictionary(uniqueKeysWithValues: threads.enumerated().compactMap { i, t in t.id.map { ($0, i) } })
+    let ordered = threads.indices.sorted { threads[$0].lastSeenAt > threads[$1].lastSeenAt }
+    let batchSize = 50
+    let step = 35
+    var batches: [[Int]] = []
+    if ordered.count <= batchSize {
+      batches = [ordered]
+    } else {
+      var offset = 0
+      while offset < ordered.count {
+        let end = min(offset + batchSize, ordered.count)
+        batches.append(Array(ordered[offset..<end]))
+        if end == ordered.count { break }
+        offset += step
+      }
+    }
+    var allGroups: [[Int]] = []
+    var totalCost = 0.0
+    var usedModel: String?
+    for batch in batches {
+      let lines = batch.compactMap { idx -> String? in
+        let t = threads[idx]
+        guard let id = t.id else { return nil }
+        var parts = ["t\(id): \(t.name)"]
+        if !t.summary.isEmpty { parts.append(t.summary) }
+        let recent = t.captions.suffix(2)
+        if !recent.isEmpty { parts.append("recent: \(recent.joined(separator: "; "))") }
+        return parts.joined(separator: " | ")
+      }
+      let prompt = Questions.semanticMerge + "Threads:\n" + lines.joined(separator: "\n")
+      guard let result = try await writer.semanticJSON(content: [.text(prompt)], keys: ["merges"], purpose: "thread-merge") else {
+        continue
+      }
+      totalCost += result.usage.costUSD
+      usedModel = result.usage.model
+      let parsed = Self.parseMergeGroups(result.values["merges"] ?? "", indexByID: indexByID)
+      allGroups.append(contentsOf: parsed)
+    }
+    return (allGroups, totalCost, usedModel)
+  }
+
+  /// Parses `"t12=t15=t23; t4=t19"` (or comma/newline-separated variants) into index groups.
+  static func parseMergeGroups(_ raw: String, indexByID: [Int64: Int]) -> [[Int]] {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, !["none", "无", "[]", "null"].contains(trimmed.lowercased()) else { return [] }
+    let groupStrings = trimmed.components(separatedBy: CharacterSet(charactersIn: ";；\n"))
+    var groups: [[Int]] = []
+    for part in groupStrings {
+      var members: [Int] = []
+      var seen: Set<Int> = []
+      for match in part.matches(of: /\bt(\d+)\b/.ignoresCase()) {
+        if let id = Int64(match.output.1), let idx = indexByID[id], seen.insert(idx).inserted {
+          members.append(idx)
+        }
+      }
+      if members.count >= 2 { groups.append(members) }
+    }
+    return groups
   }
 
   static let comparedCardsKey = "merge.comparedCards"

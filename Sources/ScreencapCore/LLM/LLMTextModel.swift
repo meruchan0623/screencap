@@ -20,6 +20,20 @@ public struct LLMTextModel: TextModel {
   /// Only an endpoint whose connection test saw it read the test image gets screenshots.
   public var readsImages: Bool { client()?.readsImages ?? false }
 
+  public var isSemantic: Bool { client() != nil }
+
+  public func semanticJSON(content: [StatePart], keys: [String], purpose: String) async throws -> TextResult? {
+    guard client() != nil else { return nil }
+    do {
+      return try await json(content: content, keys: keys, purpose: purpose)
+    } catch {
+      if error is CancellationError || Task.isCancelled { throw error }
+      let reason = (error as? ModelError)?.summary ?? String(describing: type(of: error))
+      Log.understanding.notice("\(purpose, privacy: .public) fell back to local decider: \(reason, privacy: .private)")
+      return nil
+    }
+  }
+
   /// Every value the engine asks for is one line; this is the most it ever keeps (`UnderstandingEngine.captionLimit`).
   static let valueLimit = 280
 

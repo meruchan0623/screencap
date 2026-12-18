@@ -49,6 +49,17 @@ struct LocalPlace: Sendable, Hashable {
     return "app:" + bundle
   }
 
+  /// Whether a persisted `threadKey` identifies a specific effort/app rather than a generic multi-purpose container
+  /// (such as a browser without a host, or an editor/terminal without a parsed project).
+  static func isSpecificThreadKey(_ key: String) -> Bool {
+    if key.hasPrefix("project:") || key.hasPrefix("site:") || key.hasPrefix("doc:") { return true }
+    guard key.hasPrefix("app:") else { return false }
+    let bundle = String(key.dropFirst(4))
+    guard !bundle.isEmpty else { return false }
+    let kind = Self.kind(bundle: bundle)
+    return kind != .browser && kind != .editor && kind != .terminal
+  }
+
   /// Whether two captures belong to the same piece of work: the same project in any app, or the same app with no
   /// sign of a different site, document or project. A capture that says less than the other (an editor's start
   /// window, a chat app's list) goes with it.

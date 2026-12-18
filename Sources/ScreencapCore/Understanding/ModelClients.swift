@@ -72,10 +72,17 @@ extension DecisionModel {
 public protocol TextModel: Sendable {
   func json(content: [StatePart], keys: [String], purpose: String) async throws -> TextResult
   var readsImages: Bool { get }
+  /// True when backed by a real LLM service (not the rule-based on-device writer).
+  var isSemantic: Bool { get }
+  /// Calls the underlying LLM for a semantic decision, returning nil when no LLM is configured or on any
+  /// non-cancellation error so callers can safely fall back to the on-device decider.
+  func semanticJSON(content: [StatePart], keys: [String], purpose: String) async throws -> TextResult?
 }
 
 extension TextModel {
   public var readsImages: Bool { true }
+  public var isSemantic: Bool { false }
+  public func semanticJSON(content: [StatePart], keys: [String], purpose: String) async throws -> TextResult? { nil }
 }
 
 public enum ModelError: Error, CustomStringConvertible {

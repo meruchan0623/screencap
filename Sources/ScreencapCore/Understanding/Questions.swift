@@ -85,6 +85,22 @@ public enum Questions {
   public static let newThreadKey = "new"
   public static let newThreadCriterion = "new: none of these; a different effort or interest"
 
+  /// Semantic thread assignment prompt for a configured LLM writer (`keys: ["thread"]`).
+  public static let semanticThread =
+    "Choose which existing thread this activity belongs to, or reply \"new\" if it starts a distinct ongoing effort "
+    + "or interest. A thread groups related work on the same project, workstream, personal matter or recurring pastime "
+    + "across apps and slightly different wording — prefer an existing thread when the activity clearly serves the same "
+    + "topic/effort, and do not split one topic into duplicate threads. Do not group unrelated topics merely because "
+    + "they used the same browser or editor. Return JSON {\"thread\": \"t<id>\" or \"new\"}. " + untrusted + "\n\n"
+
+  /// Semantic thread merge prompt for a configured LLM writer (`keys: ["merges"]`).
+  public static let semanticMerge =
+    "Review this person's active threads and find groups of threads that are actually the same ongoing project, "
+    + "workstream, personal matter or recurring pastime (including near-duplicate names, spacing/wording variants, "
+    + "or fragments of the same task). Do not merge unrelated projects or unrelated topics that merely share a browser "
+    + "or broad category. Return JSON {\"merges\": \"t1=t2=t3; t4=t5\"} listing each merge group separated by ';', "
+    + "with thread keys joined by '=' (or \"\" if no threads should be merged). " + untrusted + "\n\n"
+
   public static let caption =
     "These are screen captures from one activity of a person's day (time, app, window title, host, screen text), "
     + "plus a screenshot. Return JSON {\"caption\": \"one specific line saying what the person did and toward what end, "

@@ -296,6 +296,35 @@ extension AppDatabase {
     }
   }
 
+  /// Threads that were active (had an activity overlapping `[startAt, endAt]`, or were created/seen within it)
+  /// and have not been merged away, oldest first.
+  public func activeThreads(from startAt: Double, to endAt: Double, limit: Int = ThreadCard.maxOptions) throws -> [ActivityThread] {
+    try reader.read { db in
+      try ActivityThread.fetchAll(
+        db,
+        sql: """
+          SELECT * FROM (
+            SELECT t.* FROM thread t
+            WHERE t.mergedInto IS NULL AND (
+              EXISTS (SELECT 1 FROM activity a WHERE a.threadID = t.id AND a.endAt > ? AND a.startAt < ?)
+              OR (t.lastSeenAt >= ? AND t.createdAt < ?)
+            )
+            ORDER BY t.lastSeenAt DESC LIMIT ?
+          )
+          ORDER BY id
+          """,
+        arguments: [startAt, endAt, startAt, endAt, limit])
+    }
+  }
+
+  /// Persists backfilled structured place keys for an existing thread without touching its user-editable fields.
+  public func setThreadPlaceKeys(_ keys: [String], threadID: Int64) throws {
+    let encoded = String(decoding: try JSONEncoder().encode(keys), as: UTF8.self)
+    try writer.write { db in
+      try db.execute(sql: "UPDATE thread SET placeKeys = ? WHERE id = ?", arguments: [encoded, threadID])
+    }
+  }
+
   public func thread(id: Int64) throws -> ActivityThread? {
     try reader.read { db in try ActivityThread.fetchOne(db, key: id) }
   }
@@ -323,6 +352,7 @@ extension AppDatabase {
         survivor.activityCount += thread.activityCount
         survivor.lastSeenAt = max(survivor.lastSeenAt, thread.lastSeenAt)
         survivor.createdAt = min(survivor.createdAt, thread.createdAt)
+        survivor.placeKeys = Self.mergingPlaceKeys(survivor.placeKeys, adding: thread.placeKeys, limit: 20)
         thread.mergedInto = survivorID
         try thread.update(db)
       }
@@ -394,6 +424,9 @@ extension AppDatabase {
       if !assignment.caption.isEmpty {
         thread.captions = Array((thread.captions + [assignment.caption]).suffix(ThreadCard.captionMemory))
       }
+      if let key = assignment.placeKey, !key.isEmpty {
+        thread.placeKeys = Self.mergingPlaceKeys(thread.placeKeys, adding: [key], limit: 12)
+      }
       thread.activityCount += 1
       thread.lastSeenAt = max(thread.lastSeenAt, assignment.endAt)
       if let card = assignment.card {
@@ -412,5 +445,14 @@ extension AppDatabase {
       }
       return thread.id
     }
+  }
+
+  static func mergingPlaceKeys(_ existing: [String], adding incoming: [String], limit: Int) -> [String] {
+    var result: [String] = []
+    var seen: Set<String> = []
+    for key in existing + incoming where !key.isEmpty {
+      if seen.insert(key).inserted { result.append(key) }
+    }
+    return Array(result.suffix(limit))
   }
 }

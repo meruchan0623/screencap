@@ -133,12 +133,15 @@ public struct ActivityThread: Codable, Sendable, Hashable, Identifiable {
   public var excludes: [String]
   /// Set when a merge folded this thread into another; such threads are never offered again.
   public var mergedInto: Int64?
+  /// Structured place keys (`project:`, `site:`, `doc:`, `app:`) observed on this thread's activities,
+  /// so on-device matching survives LLM-rewritten semantic thread names.
+  public var placeKeys: [String]
 
   public init(
     id: Int64? = nil, name: String, summary: String, category: ActivityCategory = .unknown,
     isNameLocked: Bool = false, isCategoryLocked: Bool = false, createdAt: Double,
     lastSeenAt: Double, activityCount: Int = 0, captions: [String] = [], includes: [String] = [],
-    excludes: [String] = [], mergedInto: Int64? = nil
+    excludes: [String] = [], mergedInto: Int64? = nil, placeKeys: [String] = []
   ) {
     self.id = id
     self.name = name
@@ -153,6 +156,29 @@ public struct ActivityThread: Codable, Sendable, Hashable, Identifiable {
     self.includes = includes
     self.excludes = excludes
     self.mergedInto = mergedInto
+    self.placeKeys = placeKeys
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case id, name, summary, category, isNameLocked, isCategoryLocked, createdAt, lastSeenAt, activityCount, captions, includes, excludes, mergedInto, placeKeys
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decodeIfPresent(Int64.self, forKey: .id)
+    name = try c.decode(String.self, forKey: .name)
+    summary = try c.decode(String.self, forKey: .summary)
+    category = try c.decode(ActivityCategory.self, forKey: .category)
+    isNameLocked = try c.decode(Bool.self, forKey: .isNameLocked)
+    isCategoryLocked = try c.decode(Bool.self, forKey: .isCategoryLocked)
+    createdAt = try c.decode(Double.self, forKey: .createdAt)
+    lastSeenAt = try c.decode(Double.self, forKey: .lastSeenAt)
+    activityCount = try c.decode(Int.self, forKey: .activityCount)
+    captions = try c.decode([String].self, forKey: .captions)
+    includes = try c.decode([String].self, forKey: .includes)
+    excludes = try c.decode([String].self, forKey: .excludes)
+    mergedInto = try c.decodeIfPresent(Int64.self, forKey: .mergedInto)
+    placeKeys = try c.decodeIfPresent([String].self, forKey: .placeKeys) ?? []
   }
 }
 
@@ -224,10 +250,12 @@ public struct ThreadAssignment: Sendable {
   public var endAt: Double
   /// The card written with this answer (name, description, category), when the thread was due a new one.
   public var card: ActivityThread?
+  /// Structured place key (`LocalPlace.threadKey`) of this activity, persisted onto the thread.
+  public var placeKey: String?
 
   public init(
     activityID: Int64, threadID: Int64?, probability: Double?, caption: String, startAt: Double, endAt: Double,
-    card: ActivityThread?
+    card: ActivityThread?, placeKey: String? = nil
   ) {
     self.activityID = activityID
     self.threadID = threadID
@@ -236,5 +264,6 @@ public struct ThreadAssignment: Sendable {
     self.startAt = startAt
     self.endAt = endAt
     self.card = card
+    self.placeKey = placeKey
   }
 }
