@@ -373,6 +373,55 @@ extension AppDatabase {
     }
     return targets
   }
+
+  /// Takes the screenshots away from captures recorded before `cutoffTimestamp`: their frame and thumbnail paths go
+  /// NULL while the rows, screen text and search entries stay, so search still finds those moments. Kept back:
+  /// a frame still waiting for its text (it would be lost unread), and a frame that a capture at or after the cutoff
+  /// repeats (`duplicateOf`), since a duplicate has no file of its own and shows its original's.
+  /// Returns the relative paths that were cleared so the caller can remove the files after commit.
+  public func pruneFrames(
+    before cutoffTimestamp: Double,
+    batchSize: Int = 500
+  ) throws -> [(id: String, framePath: String?, thumbPath: String?)] {
+    let candidates = try reader.read { db in
+      try String.fetchAll(
+        db,
+        sql: """
+          SELECT id FROM capture
+          WHERE at < ? AND (framePath IS NOT NULL OR thumbPath IS NOT NULL) AND ocrState != ?
+          ORDER BY at ASC
+          """,
+        arguments: [cutoffTimestamp, OCRState.pending.rawValue])
+    }
+    guard !candidates.isEmpty else { return [] }
+    var cleared: [(id: String, framePath: String?, thumbPath: String?)] = []
+    for start in stride(from: 0, to: candidates.count, by: max(1, batchSize)) {
+      let batch = candidates[start..<min(start + max(1, batchSize), candidates.count)]
+      cleared += try writer.write { db -> [(id: String, framePath: String?, thumbPath: String?)] in
+        // Read again inside the write: a capture may have gone back in the OCR queue, or gained a duplicate, since.
+        let shown = try Set(
+          String.fetchAll(
+            db, sql: "SELECT DISTINCT duplicateOf FROM capture WHERE duplicateOf IS NOT NULL AND at >= ?",
+            arguments: [cutoffTimestamp]))
+        var done: [(id: String, framePath: String?, thumbPath: String?)] = []
+        for id in batch where !shown.contains(id) {
+          guard
+            let row = try Row.fetchOne(
+              db,
+              sql: """
+                SELECT framePath, thumbPath FROM capture
+                WHERE id = ? AND at < ? AND (framePath IS NOT NULL OR thumbPath IS NOT NULL) AND ocrState != ?
+                """,
+              arguments: [id, cutoffTimestamp, OCRState.pending.rawValue])
+          else { continue }
+          try db.execute(sql: "UPDATE capture SET framePath = NULL, thumbPath = NULL WHERE id = ?", arguments: [id])
+          done.append((id, row["framePath"], row["thumbPath"]))
+        }
+        return done
+      }
+    }
+    return cleared
+  }
 }
 
 /// One search result: a capture and its rank (lower is better, bm25).

@@ -24,6 +24,8 @@ public struct Settings: Sendable, Equatable, Codable {
   public var resume = ResumeSettings()
   /// The person's own model service for captions, titles and the hourly digests; off by default.
   public var analysis = AnalysisSettings()
+  /// How long screenshots and screen text stay on this Mac.
+  public var retention = RetentionSettings()
 
   public init() {}
 
@@ -43,6 +45,7 @@ public struct Settings: Sendable, Equatable, Codable {
     resume = try c.decodeIfPresent(ResumeSettings.self, forKey: .resume) ?? defaults.resume
     // Unreadable model settings fall back alone, so they never cost the rest of Settings.
     analysis = (try? c.decodeIfPresent(AnalysisSettings.self, forKey: .analysis)) ?? nil ?? defaults.analysis
+    retention = (try? c.decodeIfPresent(RetentionSettings.self, forKey: .retention)) ?? nil ?? defaults.retention
   }
 
   /// Password managers are always excluded. Settings asks people to add theirs when it is missing here.
