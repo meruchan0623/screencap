@@ -27,8 +27,8 @@ The app binary has a few modes for checks and maintenance (`build/Screencap.app/
 | `not-this-thread --id N [--store DIR]` | The inspector's "Not this thread": asks the thread question again without the current thread, moves the activity, and prints both threads as the next thread question reads them |
 | `--store DIR --view-only [--section canvas]` | Opens the UI on a store without capturing into it, on the page named |
 | `--store DIR --snapshot DIR` | Renders every surface to PNGs offscreen and quits; with `SCREENCAP_README=1`, the README's dark window shots instead |
-| `backup-once [--store DIR]` | Writes the day files and a snapshot, then uploads everything due |
-| `restore --to DIR` | Rebuilds a store from the bucket into an empty folder |
+| `backup-once [--store DIR]` | Writes the day files and a snapshot, then uploads everything due, to the S3 bucket or WebDAV folder in Settings or on the command line |
+| `restore --to DIR` | Rebuilds a store from the bucket or WebDAV folder into an empty folder |
 | `compare-stores --store A --restored B` | Compares row counts and frame hashes of two stores |
 | `rebuild-bindings [--since DAYS] [--from-scratch]` | Works out how long each place (a browser tab by address, a Claude session, a window) was on screen while each thread was being worked on. The app does this by itself every ten minutes for the last three days |
 | `bindings [--thread N \| --name TEXT] [--all]` | What a resume would bring forward for a thread, marking with a dot what it leaves out and why |
@@ -48,14 +48,14 @@ The app binary has a few modes for checks and maintenance (`build/Screencap.app/
 | `mcp [--store DIR] [--defaults SUITE]` | The MCP server agents read the history through, over stdin and stdout (see [agents.md](agents.md)); `--defaults` reads Settings from another defaults domain, for tests. `scripts/mcp-check.py BINARY --store DIR` drives it through every tool |
 | `mcp install\|uninstall CLIENT`, `mcp status` | Connects `claude-code`, `claude-desktop`, `cursor` or `codex` to the server, or disconnects it; `status` shows both switches and each client |
 
-`headless`, `understand` and `digest` read the model from `SCREENCAP_ANALYSIS_KEY`, `SCREENCAP_ANALYSIS_BASE_URL`, `SCREENCAP_ANALYSIS_MODEL` and `SCREENCAP_ANALYSIS_PROTOCOL` (`chat-completions`, `responses`, `anthropic` or `gemini`); setting any of them turns analysis on for that run. The key saved in Settings is used only when the protocol and base URL are the saved ones; pointing the run at another host needs `SCREENCAP_ANALYSIS_KEY` (or none, for a service on localhost). Only the command line reads them: the app ignores them, so a development build never asks for the signed app's Keychain item. The backup commands take `--endpoint`, `--bucket`, `--region` and `--access-key`, with the secret in `SCREENCAP_BACKUP_SECRET` and the encryption key's recovery text in `SCREENCAP_BACKUP_RECOVERY_KEY` (both fall back to the Keychain). `scripts/fake-s3.py PORT DIR` is a local bucket for testing them.
+`headless`, `understand` and `digest` read the model from `SCREENCAP_ANALYSIS_KEY`, `SCREENCAP_ANALYSIS_BASE_URL`, `SCREENCAP_ANALYSIS_MODEL` and `SCREENCAP_ANALYSIS_PROTOCOL` (`chat-completions`, `responses`, `anthropic` or `gemini`); setting any of them turns analysis on for that run. The key saved in Settings is used only when the protocol and base URL are the saved ones; pointing the run at another host needs `SCREENCAP_ANALYSIS_KEY` (or none, for a service on localhost). Only the command line reads them: the app ignores them, so a development build never asks for the signed app's Keychain item. The backup commands take `--endpoint`, `--bucket`, `--region` and `--access-key` for an S3-compatible bucket, or `--webdav-url` and `--webdav-user` for a WebDAV folder, with the secret (the S3 secret key or the WebDAV password) in `SCREENCAP_BACKUP_SECRET` and the encryption key's recovery text in `SCREENCAP_BACKUP_RECOVERY_KEY` (both fall back to the Keychain). `scripts/fake-s3.py PORT DIR` is a local bucket and `scripts/fake-webdav.py PORT DIR` a local WebDAV server for testing them.
 
 ## Where things live
 
 | What | Where |
 |---|---|
 | Database, frames, thumbnails | `~/Library/Application Support/com.screencaping.app/` |
-| Custom model key (account `analysis-api-key`), backup secret | Keychain, service `com.screencaping.app` |
+| Custom model key (account `analysis-api-key`), backup secret (`backup-secret-access-key`), WebDAV password (`backup-webdav-password`) | Keychain, service `com.screencaping.app` |
 | Hour and day summaries | `periodDigest` tables in the database |
 | Backup encryption key | Keychain of this Mac; Settings exports its recovery key, which another Mac needs to restore or continue the backup |
 | Settings | user defaults of `com.screencaping.app` |

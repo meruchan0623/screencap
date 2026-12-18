@@ -83,13 +83,13 @@ Click Screencap's icon in the menu bar, or press ⌥⌘S in any app, to see toda
 - Point at a thread to light up its time on the strip. Click it to open the thread's page.
 - Start typing as soon as the panel opens to search everything you have seen. Each result shows the whole screen with your words marked.
 
-Right-click the icon to pause capture for 30 minutes, an hour or until tomorrow, to take a screenshot now, or to open Settings: the apps to leave out, text-only mode, site icons, appearance and language (English or Simplified Chinese), Resume, agent access and backup. Captures older than 14 days, with their screenshots and screen text, are deleted from your Mac once an hour; activities and threads stay.
+Right-click the icon to pause capture for 30 minutes, an hour or until tomorrow, to take a screenshot now, or to open Settings; the gear button right of the main window's search box and ⌘, open it too. Settings has a tab each for General (appearance, language, site icons, open at login, updates), Capture, Privacy (the apps and sites to leave out), Storage, Models, AI Agents, Resume and Backup. Under Storage you choose how long screenshots (14 days unless you change it), screen text (14 days) and hour and day summaries stay on your Mac; once an hour Screencap deletes what is older. A moment whose screenshot is gone keeps its screen text, so search still finds it, and activities and threads always stay. Text-only mode, also under Storage, keeps no screenshots at all.
 
 ## Agents
 
 Your AI agents, such as Claude Code, Claude Desktop, Cursor and Codex, can look things up in Screencap when you ask them something that depends on what you saw or did: "what was the article about borrowing I read on Tuesday?", "write my standup from yesterday", "where did I leave off on the Kyoto plan?". They read your history through a server built into the app that speaks [MCP](https://modelcontextprotocol.io), the protocol agents use to reach outside tools, and they can only read.
 
-Agent access is off until you turn it on in Settings, under Agents. There you choose whether agents may see screenshots, connect an agent with one click, and see which agent read what. To connect Claude Code from Terminal:
+Agent access is off until you turn it on in Settings, under AI Agents. There you choose whether agents may see screenshots, connect an agent with one click, copy a ready-made setup for any other MCP client, and see which agent read what. To connect Claude Code from Terminal:
 
 ```bash
 /Applications/Screencap.app/Contents/MacOS/Screencap mcp install claude-code
@@ -156,12 +156,13 @@ Models cost nothing until you configure one. There are three tiers: Lean (about 
 
 ## Backup
 
-Screencap can keep a copy of your screenshots and history in a storage bucket you own: Amazon S3, Cloudflare R2, Backblaze B2 or any other S3-compatible service. Turn it on in Settings, pick the provider, and enter the bucket, its region (the account ID for R2) and an access key. Check connection lists the bucket to test them and writes nothing.
+Screencap can keep a copy of your screenshots and history in storage you own: a bucket on Amazon S3, Cloudflare R2, Backblaze B2 or any other S3-compatible service, or a folder on a WebDAV server such as Nextcloud, Synology or Jianguoyun. Turn it on in Settings, pick where to back up, and enter the bucket, its region (the account ID for R2) and an access key, or for WebDAV the folder's address, your user name and a password (an app password, where the server offers one). Check connection lists the bucket or folder to test them and writes nothing.
 
 - Each screenshot uploads soon after it is taken. Once a day the last seven days of history upload again, and once a week a snapshot of the whole database.
 - Everything is encrypted on your Mac with AES-256-GCM before it uploads. The provider stores only ciphertext; it can see the object names, which carry dates, their sizes and when they arrived.
+- The backup's history follows your Storage settings: the weekly snapshot holds what your Mac still has, so a restore brings back no more than that. Screenshot files already uploaded are not deleted from your storage when they expire on your Mac.
 - The first backup into an empty bucket creates the key. Copy its recovery key from Settings into your password manager. Another Mac needs it to restore or continue the backup, and without it nobody can read the backup, you included.
-- Give Screencap an access key that reaches only this bucket, with permission to list, read, write and delete objects.
+- Give Screencap an access key that reaches only this bucket, with permission to list, read, write and delete objects. On WebDAV, point it at a folder of its own.
 - If the bucket keeps old versions of objects (S3 versioning or object lock), those versions keep what you delete in Screencap until they expire.
 
 To restore onto another Mac, set up the same bucket in Settings and paste the recovery key there. Then quit Screencap, move its data folder aside, rebuild it from the bucket, and open Screencap again:
