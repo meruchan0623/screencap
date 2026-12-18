@@ -338,7 +338,7 @@ enum LocalJudge {
 
   static func shouldMerge(_ a: ActivityThread, _ b: ActivityThread) -> Bool {
     if sameThreadName(a.name, b.name) { return true }
-    let keysA = Set(a.placeKeys.filter(LocalPlace.isSpecificThreadKey))
+    let keysA = Set(a.placeKeys.filter(LocalPlace.isHighConfidenceTaskKey))
     if !keysA.isEmpty, b.placeKeys.contains(where: { keysA.contains($0) }) { return true }
     return false
   }

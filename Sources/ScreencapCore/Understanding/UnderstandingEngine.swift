@@ -570,7 +570,7 @@ public actor UnderstandingEngine {
     var threads = try database.liveThreads(now: activity.startAt, days: config.liveThreadDays)
     try backfillPlaceKeys(for: &threads)
     let reading = LocalReading(evidence.captures.map(\.capture))
-    let placeKey = (!reading.isEmpty && !reading.place.isNeutral && !reading.mainKey.isEmpty) ? reading.mainKey : nil
+    let placeKey = Self.highConfidencePlaceKey(from: reading)
     var chosen: ActivityThread?
     var probability: Double?
     var decision: DecisionRecord?
@@ -673,7 +673,7 @@ public actor UnderstandingEngine {
     try backfillPlaceKeys(for: &threads)
     let evidence = try activityEvidence(activity)
     let reading = LocalReading(evidence.captures.map(\.capture))
-    let placeKey = (!reading.isEmpty && !reading.place.isNeutral && !reading.mainKey.isEmpty) ? reading.mainKey : nil
+    let placeKey = Self.highConfidencePlaceKey(from: reading)
     if let semantic = try await semanticThreadChoice(
       activity: activity, evidence: evidence, caption: activity.caption, placeKey: placeKey, threads: threads)
     {
@@ -716,7 +716,7 @@ public actor UnderstandingEngine {
       return 0
     }
     let reading = LocalReading(evidence.captures.map(\.capture))
-    let placeKey = (!reading.isEmpty && !reading.place.isNeutral && !reading.mainKey.isEmpty) ? reading.mainKey : nil
+    let placeKey = Self.highConfidencePlaceKey(from: reading)
     let answerKey: String
     let answerProbability: Double
     let answerUsage: ModelUsage
@@ -754,21 +754,33 @@ public actor UnderstandingEngine {
     return 1
   }
 
-  /// Backfills structured `placeKeys` for legacy threads created before `v13-thread-place-keys`, so local matching
-  /// and merges work immediately on historical data.
+  /// Returns the activity's dominant high-confidence task key (`project:` or `doc:`) when it held the activity,
+  /// avoiding polluting `placeKeys` with generic container apps or passing detours.
+  static func highConfidencePlaceKey(from reading: LocalReading) -> String? {
+    guard !reading.isEmpty, !reading.place.isNeutral,
+      (reading.shares.first?.share ?? 0) >= LocalReading.heldShare,
+      LocalPlace.isHighConfidenceTaskKey(reading.mainKey)
+    else { return nil }
+    return reading.mainKey
+  }
+
+  /// Backfills the single dominant high-confidence `placeKey` (`project:` or `doc:`) for legacy threads created
+  /// before `v13-thread-place-keys`, without recording generic container apps (`app:`) or passing detours.
   func backfillPlaceKeys(for threads: inout [ActivityThread]) throws {
     for index in threads.indices where threads[index].placeKeys.isEmpty {
       guard let id = threads[index].id else { continue }
       let stored = try database.activities(threadID: id).suffix(3)
-      var keys: [String] = []
-      var seen: Set<String> = []
+      var weights: [String: Double] = [:]
+      var order: [String] = []
       for activity in stored {
         guard let captures = try? database.captures(of: activity), !captures.isEmpty else { continue }
         let reading = LocalReading(captures)
-        guard !reading.isEmpty, !reading.place.isNeutral, !reading.mainKey.isEmpty else { continue }
-        if seen.insert(reading.mainKey).inserted { keys.append(reading.mainKey) }
+        guard let key = Self.highConfidencePlaceKey(from: reading) else { continue }
+        if weights[key] == nil { order.append(key) }
+        weights[key, default: 0] += reading.seconds
       }
-      guard !keys.isEmpty else { continue }
+      guard let dominant = order.max(by: { (weights[$0] ?? 0) < (weights[$1] ?? 0) }) else { continue }
+      let keys = [dominant]
       try database.setThreadPlaceKeys(keys, threadID: id)
       threads[index].placeKeys = keys
     }
@@ -906,18 +918,28 @@ public actor UnderstandingEngine {
       let (ra, rb) = (find(a), find(b))
       if ra != rb { parent[max(ra, rb)] = min(ra, rb) }
     }
+    var deterministicMergedPairs = 0
     for (key, p) in answers.sorted(by: { $0.value > $1.value }) where p >= threshold {
       let pair = key.split(separator: "_").compactMap { Int($0) }
       guard pair.count == 2 else { continue }
-      unite(pair[0], pair[1])
+      if find(pair[0]) != find(pair[1]) {
+        unite(pair[0], pair[1])
+        deterministicMergedPairs += 1
+      }
     }
     var mergeModel = UnderstandingModels.localModel
+    var semanticMergedPairs = 0
     if writer.isSemantic, changed.contains(true) {
       let semantic = try await semanticMergeGroups(for: threads)
       cost += semantic.cost
       if let model = semantic.model { mergeModel = model }
       for group in semantic.groups where group.count >= 2 {
-        for member in group.dropFirst() { unite(group[0], member) }
+        for member in group.dropFirst() {
+          if find(group[0]) != find(member) {
+            unite(group[0], member)
+            semanticMergedPairs += 1
+          }
+        }
       }
     }
     var groups: [Int: [Int]] = [:]
@@ -936,10 +958,15 @@ public actor UnderstandingEngine {
       let comparedTonight = Dictionary(uniqueKeysWithValues: threads.indices.map { (String(threads[$0].id ?? 0), Self.digest(texts[$0])) })
       try database.setMeta(Self.comparedCardsKey, String(decoding: try JSONEncoder().encode(comparedTonight), as: UTF8.self))
     }
+    let summary =
+      "\(absorbed) of \(questions.count) pairs (deterministic: \(deterministicMergedPairs), semantic: \(semanticMergedPairs))"
+    Log.understanding.notice(
+      "mergeThreads finished: absorbed=\(absorbed, privacy: .public) deterministic=\(deterministicMergedPairs, privacy: .public) semantic=\(semanticMergedPairs, privacy: .public) model=\(mergeModel, privacy: .public)"
+    )
     try database.record(
       DecisionRecord(
         kind: "merge", subject: scoped ? "range:\(config.clock.day(startAt ?? now))..\(config.clock.day(endAt ?? now))" : "night:\(config.clock.day(now))",
-        answer: "\(absorbed) of \(questions.count) pairs", probability: nil,
+        answer: summary, probability: nil,
         model: mergeModel, inputTokens: 0, costUSD: cost, latencyMS: 0, createdAt: now))
     return absorbed
   }

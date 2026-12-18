@@ -95,10 +95,12 @@ public enum Questions {
 
   /// Semantic thread merge prompt for a configured LLM writer (`keys: ["merges"]`).
   public static let semanticMerge =
-    "Review this person's active threads and find groups of threads that are actually the same ongoing project, "
-    + "workstream, personal matter or recurring pastime (including near-duplicate names, spacing/wording variants, "
-    + "or fragments of the same task). Do not merge unrelated projects or unrelated topics that merely share a browser "
-    + "or broad category. Return JSON {\"merges\": \"t1=t2=t3; t4=t5\"} listing each merge group separated by ';', "
+    "Review this person's active threads and ONLY merge duplicate or near-synonymous threads that clearly belong to "
+    + "the exact same concrete task, project, workstream, or personal matter (such as spacing/wording variants or "
+    + "split fragments of one specific task). Strictly DO NOT merge different business topics or unrelated efforts "
+    + "(for example: online banking, e-commerce checkout/orders, different software projects, or separate daily chats), "
+    + "even if they share an app, browser, AI assistant, IM tool, or broad category. When in doubt, keep them separate. "
+    + "Return JSON {\"merges\": \"t1=t2=t3; t4=t5\"} listing each merge group separated by ';', "
     + "with thread keys joined by '=' (or \"\" if no threads should be merged). " + untrusted + "\n\n"
 
   public static let caption =

@@ -93,23 +93,87 @@ private final class ScriptedLLMClient: LLMClient, @unchecked Sendable {
     #expect(LocalJudge.thread(for: wechatCaptures, among: [projectThread, chatThread]) == 11)
   }
 
-  @Test func genericBrowserKeyDoesNotForceMergeUnrelatedWebThreads() {
+  @Test func appAndSiteKeysNeverForceMergeUnrelatedThreads() {
     let bank = ActivityThread(
-      id: 1, name: "中银香港网银操作", summary: "", createdAt: base, lastSeenAt: base,
-      placeKeys: ["app:com.microsoft.edgemac"])
-    let training = ActivityThread(
-      id: 2, name: "AI Native 研发工作流学习", summary: "", createdAt: base, lastSeenAt: base + 60,
-      placeKeys: ["app:com.microsoft.edgemac"])
-    #expect(!LocalJudge.shouldMerge(bank, training))
+      id: 1, name: "中银香港网银", summary: "", createdAt: base, lastSeenAt: base,
+      placeKeys: ["app:com.microsoft.edgemac", "app:com.tencent.xinwechat", "site:bochk.com"])
+    let kkday = ActivityThread(
+      id: 2, name: "KKday下单", summary: "", createdAt: base, lastSeenAt: base + 60,
+      placeKeys: ["app:com.microsoft.edgemac", "app:com.tencent.xinwechat", "app:com.google.antigravity", "app:com.anthropic.aibo.macos", "site:bochk.com"])
+    #expect(!LocalJudge.shouldMerge(bank, kkday))
 
-    // Specific project or single-purpose app keys do merge.
+    // Generic IM / AI / IDE app keys must never force-merge unrelated threads.
     let chatA = ActivityThread(
-      id: 3, name: "客户日常沟通", summary: "", createdAt: base, lastSeenAt: base,
-      placeKeys: ["app:com.tencent.xinwechat"])
+      id: 3, name: "中银香港网银", summary: "", createdAt: base, lastSeenAt: base,
+      placeKeys: ["app:com.tencent.xinwechat", "app:com.google.antigravity", "app:com.anthropic.aibo.macos"])
     let chatB = ActivityThread(
-      id: 4, name: "日常联系与群消息", summary: "", createdAt: base, lastSeenAt: base + 60,
-      placeKeys: ["app:com.tencent.xinwechat"])
-    #expect(LocalJudge.shouldMerge(chatA, chatB))
+      id: 4, name: "KKday下单", summary: "", createdAt: base, lastSeenAt: base + 60,
+      placeKeys: ["app:com.tencent.xinwechat", "app:com.google.antigravity", "app:com.anthropic.aibo.macos"])
+    #expect(!LocalJudge.shouldMerge(chatA, chatB))
+
+    // High-confidence task keys (`project:` and `doc:`) still trigger deterministic merges.
+    let projA = ActivityThread(
+      id: 5, name: "时间线泳道重构", summary: "", createdAt: base, lastSeenAt: base,
+      placeKeys: ["project:screencap"])
+    let projB = ActivityThread(
+      id: 6, name: "排查分组逻辑", summary: "", createdAt: base, lastSeenAt: base + 60,
+      placeKeys: ["project:screencap"])
+    #expect(LocalJudge.shouldMerge(projA, projB))
+
+    let docA = ActivityThread(
+      id: 7, name: "季度复盘草稿", summary: "", createdAt: base, lastSeenAt: base,
+      placeKeys: ["doc:com.apple.pages:q4-review"])
+    let docB = ActivityThread(
+      id: 8, name: "复盘文档润色", summary: "", createdAt: base, lastSeenAt: base + 60,
+      placeKeys: ["doc:com.apple.pages:q4-review"])
+    #expect(LocalJudge.shouldMerge(docA, docB))
+  }
+
+  @Test func transitiveChainSharingContainerAppsDoesNotCollapseIntoBlackHole() async throws {
+    let (location, database) = try temporaryStore()
+    var config = UnderstandingConfig()
+    config.clock = TimeFormatter(timeZone: TimeZone(identifier: "UTC")!)
+    let models = UnderstandingModels.standard(client: { nil }, language: { .chineseSimplified })
+    let engine = UnderstandingEngine(database: database, location: location, decider: models.decider, writer: models.writer, config: config)
+
+    let claudeApp = ("com.anthropic.aibo.macos", "Claude")
+    let cA = makeCapture(wechat, "微信", at: base + 100)
+    let cB1 = makeCapture(wechat, "微信", at: base + 200)
+    let cB2 = makeCapture(claudeApp, "Claude", at: base + 260)
+    let cC1 = makeCapture(claudeApp, "Claude", at: base + 400)
+    let cC2 = makeCapture(antigravityApp, "Antigravity", at: base + 460)
+    for c in [cA, cB1, cB2, cC1, cC2] { try database.insert(c) }
+
+    // Chain A-B-C sharing WeChat / Claude / Antigravity app keys (both pre-existing and via legacy backfill).
+    let (tA, tB, tC) = try await database.writer.write { db in
+      var tA = ActivityThread(
+        name: "中银香港网银", summary: "FPS 转账与安全设置",
+        createdAt: base + 100, lastSeenAt: base + 160, activityCount: 1, captions: ["操作中银香港网银"],
+        placeKeys: ["app:com.tencent.xinwechat"])
+      var tB = ActivityThread(
+        name: "微信日常沟通", summary: "回复好友消息",
+        createdAt: base + 200, lastSeenAt: base + 300, activityCount: 1, captions: ["微信聊天与询问 AI"],
+        placeKeys: ["app:com.tencent.xinwechat", "app:com.anthropic.aibo.macos"])
+      var tC = ActivityThread(
+        name: "KKday下单", summary: "购买 eSIM 与付款",
+        createdAt: base + 400, lastSeenAt: base + 500, activityCount: 1, captions: ["KKday 下单购买 eSIM"])
+      try tA.insert(db)
+      try tB.insert(db)
+      try tC.insert(db)
+      return (tA, tB, tC)
+    }
+    _ = try database.insert(Activity(firstCaptureID: cA.id, lastCaptureID: cA.id, startAt: base + 100, endAt: base + 160, captureCount: 1, isOpen: false, threadID: tA.id, caption: "操作中银香港网银"))
+    _ = try database.insert(Activity(firstCaptureID: cB1.id, lastCaptureID: cB2.id, startAt: base + 200, endAt: base + 300, captureCount: 2, isOpen: false, threadID: tB.id, caption: "微信聊天与询问 AI"))
+    _ = try database.insert(Activity(firstCaptureID: cC1.id, lastCaptureID: cC2.id, startAt: base + 400, endAt: base + 500, captureCount: 2, isOpen: false, threadID: tC.id, caption: "KKday 下单购买 eSIM"))
+
+    let absorbed = try await engine.mergeThreads(now: base + 1200, forceAll: true)
+    #expect(absorbed == 0)
+
+    let remaining = try database.allThreads()
+    #expect(remaining.count == 3)
+    // Legacy thread tC (only generic Claude + bare Antigravity captures) must NOT have app: keys backfilled.
+    let reloadedC = try #require(remaining.first { $0.id == tC.id })
+    #expect(reloadedC.placeKeys.isEmpty)
   }
 
   @Test func legacyThreadPlaceKeysBackfillAndDateScopedMergeWork() async throws {
@@ -122,17 +186,17 @@ private final class ScriptedLLMClient: LLMClient, @unchecked Sendable {
     let day1 = 1_700_000_000.0
     let day2 = day1 + 86_400
 
-    // Two fragmented legacy threads on day2 (empty placeKeys, totally different LLM-style names) both from WeChat.
-    let c1 = makeCapture(wechat, "微信", at: day2 + 100)
-    let c2 = makeCapture(wechat, "微信", at: day2 + 500)
+    // Two fragmented legacy threads on day2 (empty placeKeys, totally different LLM-style names) both on project:screencap.
+    let c1 = makeCapture(antigravityApp, "LocalModels.swift - screencap", at: day2 + 100)
+    let c2 = makeCapture(antigravityApp, "UnderstandingEngine.swift - screencap", at: day2 + 500)
     // An unrelated day1 pair with the same name that must stay untouched when merging only day2.
     let cOld1 = makeCapture(dingtalk, "钉钉", at: day1 + 100)
     let cOld2 = makeCapture(dingtalk, "钉钉", at: day1 + 500)
     for c in [c1, c2, cOld1, cOld2] { try database.insert(c) }
 
     let (t1, t2, tOld1, tOld2) = try await database.writer.write { db in
-      var t1 = ActivityThread(name: "客户消息跟进", summary: "", createdAt: day2 + 100, lastSeenAt: day2 + 160, activityCount: 1, captions: ["回复客户"])
-      var t2 = ActivityThread(name: "群聊日常沟通", summary: "", createdAt: day2 + 500, lastSeenAt: day2 + 560, activityCount: 1, captions: ["查看群消息"])
+      var t1 = ActivityThread(name: "时间线泳道重构", summary: "", createdAt: day2 + 100, lastSeenAt: day2 + 160, activityCount: 1, captions: ["修改时间线布局"])
+      var t2 = ActivityThread(name: "排查分组逻辑", summary: "", createdAt: day2 + 500, lastSeenAt: day2 + 560, activityCount: 1, captions: ["修复线索合并"])
       var tOld1 = ActivityThread(name: "TSim 客服培训群沟通", summary: "", createdAt: day1 + 100, lastSeenAt: day1 + 160, activityCount: 1)
       var tOld2 = ActivityThread(name: "TSim客服培训群沟通", summary: "", createdAt: day1 + 500, lastSeenAt: day1 + 560, activityCount: 1)
       try t1.insert(db)
@@ -141,8 +205,8 @@ private final class ScriptedLLMClient: LLMClient, @unchecked Sendable {
       try tOld2.insert(db)
       return (t1, t2, tOld1, tOld2)
     }
-    _ = try database.insert(Activity(firstCaptureID: c1.id, lastCaptureID: c1.id, startAt: day2 + 100, endAt: day2 + 160, captureCount: 1, isOpen: false, threadID: t1.id, caption: "回复客户"))
-    _ = try database.insert(Activity(firstCaptureID: c2.id, lastCaptureID: c2.id, startAt: day2 + 500, endAt: day2 + 560, captureCount: 1, isOpen: false, threadID: t2.id, caption: "查看群消息"))
+    _ = try database.insert(Activity(firstCaptureID: c1.id, lastCaptureID: c1.id, startAt: day2 + 100, endAt: day2 + 160, captureCount: 1, isOpen: false, threadID: t1.id, caption: "修改时间线布局"))
+    _ = try database.insert(Activity(firstCaptureID: c2.id, lastCaptureID: c2.id, startAt: day2 + 500, endAt: day2 + 560, captureCount: 1, isOpen: false, threadID: t2.id, caption: "修复线索合并"))
     _ = try database.insert(Activity(firstCaptureID: cOld1.id, lastCaptureID: cOld1.id, startAt: day1 + 100, endAt: day1 + 160, captureCount: 1, isOpen: false, threadID: tOld1.id, caption: "钉钉沟通"))
     _ = try database.insert(Activity(firstCaptureID: cOld2.id, lastCaptureID: cOld2.id, startAt: day1 + 500, endAt: day1 + 560, captureCount: 1, isOpen: false, threadID: tOld2.id, caption: "钉钉沟通"))
 
@@ -150,10 +214,10 @@ private final class ScriptedLLMClient: LLMClient, @unchecked Sendable {
     #expect(absorbed == 1)
 
     let remaining = try database.allThreads()
-    // Day2's two WeChat threads merged into one with backfilled placeKeys; day1's two threads untouched.
+    // Day2's two screencap project threads merged into one with backfilled project:screencap; day1's two threads untouched.
     #expect(remaining.count == 3)
     let survivor = try #require(remaining.first { $0.id == t1.id })
-    #expect(survivor.placeKeys.contains("app:com.tencent.xinwechat"))
+    #expect(survivor.placeKeys == ["project:screencap"])
   }
 }
 

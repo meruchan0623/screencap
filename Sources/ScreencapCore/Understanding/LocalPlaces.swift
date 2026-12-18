@@ -49,15 +49,26 @@ struct LocalPlace: Sendable, Hashable {
     return "app:" + bundle
   }
 
-  /// Whether a persisted `threadKey` identifies a specific effort/app rather than a generic multi-purpose container
-  /// (such as a browser without a host, or an editor/terminal without a parsed project).
+  /// High-confidence task keys (`project:` and `doc:`) that identify one concrete project or document.
+  /// Only these keys are persisted into `placeKeys` and allowed to trigger deterministic cross-thread merges.
+  static func isHighConfidenceTaskKey(_ key: String) -> Bool {
+    if key.hasPrefix("project:") { return key.count > 8 }
+    if key.hasPrefix("doc:") { return key.count > 4 }
+    return false
+  }
+
+  /// Whether a `threadKey` can serve as a local fallback hint when assigning a single activity to a thread.
+  /// Generic multi-purpose container apps (browsers, editors, terminals, AI assistants, mail, settings, office suites)
+  /// are excluded; cross-thread merging is stricter and only uses `isHighConfidenceTaskKey`.
   static func isSpecificThreadKey(_ key: String) -> Bool {
-    if key.hasPrefix("project:") || key.hasPrefix("site:") || key.hasPrefix("doc:") { return true }
+    if isHighConfidenceTaskKey(key) { return true }
+    if key.hasPrefix("site:") { return key.count > 5 }
     guard key.hasPrefix("app:") else { return false }
     let bundle = String(key.dropFirst(4))
     guard !bundle.isEmpty else { return false }
     let kind = Self.kind(bundle: bundle)
     return kind != .browser && kind != .editor && kind != .terminal
+      && kind != .ai && kind != .mail && kind != .settings && kind != .document
   }
 
   /// Whether two captures belong to the same piece of work: the same project in any app, or the same app with no
