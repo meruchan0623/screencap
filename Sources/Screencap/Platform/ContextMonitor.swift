@@ -24,14 +24,12 @@ final class ContextMonitor {
   private var webArea: (window: AXUIElement, title: String?, area: AXUIElement)?
   /// `webArea` for the window on top of each display that is not the focused one.
   private var displayWebAreas: [CGDirectDisplayID: (window: AXUIElement, title: String?, area: AXUIElement)] = [:]
+  private var manualAXEnabledPIDs: Set<pid_t> = []
   private var tokens: [NSObjectProtocol] = []
   static let titleThrottle: TimeInterval = 2
 
-  static let chromiumBrowsers: Set<String> = [
-    "com.google.Chrome", "com.google.Chrome.canary", "com.brave.Browser", "com.microsoft.edgemac",
-    "company.thebrowser.Browser", "company.thebrowser.dia", "com.vivaldi.Vivaldi", "com.operasoftware.Opera",
-  ]
-  static let browsers: Set<String> = chromiumBrowsers.union(["com.apple.Safari", "com.apple.SafariTechnologyPreview"])
+  static let chromiumBrowsers: Set<String> = PrivateWindows.chromiumBundleIDs
+  static let browsers: Set<String> = PrivateWindows.urlCapableBundleIDs
 
   func start() {
     let workspace = NSWorkspace.shared.notificationCenter
@@ -56,8 +54,15 @@ final class ContextMonitor {
       [weak self] _ in MainActor.assumeIsolated { self?.frontmostAppChanged() }
     })
     for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
-      tokens.append(workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-        MainActor.assumeIsolated { self?.onApplicationsChanged?() }
+      tokens.append(workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+        let terminatedPID =
+          name == NSWorkspace.didTerminateApplicationNotification
+          ? (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+          : nil
+        MainActor.assumeIsolated {
+          if let terminatedPID { self?.manualAXEnabledPIDs.remove(terminatedPID) }
+          self?.onApplicationsChanged?()
+        }
       })
     }
     frontmostAppChanged()
@@ -75,6 +80,9 @@ final class ContextMonitor {
     if AXIsProcessTrusted() {
       let element = AXUIElementCreateApplication(pid)
       AXUIElementSetMessagingTimeout(element, 0.25)
+      if let bundleID, Self.chromiumBrowsers.contains(bundleID) {
+        ensureChromiumAccessibility(pid: pid, appElement: element)
+      }
       if let window = Self.element(element, kAXFocusedWindowAttribute) {
         context.windowTitle = Self.string(window, kAXTitleAttribute)
         if let bundleID, Self.browsers.contains(bundleID),
@@ -118,14 +126,21 @@ final class ContextMonitor {
         continue
       }
       var context = ForegroundContext(bundleID: bundleID, appName: app.localizedName ?? bundleID, windowTitle: windowName)
-      if AXIsProcessTrusted(), let window = Self.axWindow(pid: pid, matching: bounds) {
-        if let title = Self.string(window, kAXTitleAttribute), !title.isEmpty { context.windowTitle = title }
-        if PrivateWindows.isPrivate(bundleID: bundleID, title: context.windowTitle, windowName: windowName) { continue }
-        if let bundleID, Self.browsers.contains(bundleID),
-          let url = pageURL(display: displayID, window: window, title: context.windowTitle)
-        {
-          context.urlHost = url.host()
-          context.urlPath = url.path().isEmpty ? nil : url.path()
+      if AXIsProcessTrusted() {
+        if let bundleID, Self.chromiumBrowsers.contains(bundleID) {
+          ensureChromiumAccessibility(pid: pid)
+        }
+        if let window = Self.axWindow(pid: pid, matching: bounds) {
+          if let title = Self.string(window, kAXTitleAttribute), !title.isEmpty { context.windowTitle = title }
+          if PrivateWindows.isPrivate(bundleID: bundleID, title: context.windowTitle, windowName: windowName) { continue }
+          if let bundleID, Self.browsers.contains(bundleID),
+            let url = pageURL(display: displayID, window: window, title: context.windowTitle)
+          {
+            context.urlHost = url.host()
+            context.urlPath = url.path().isEmpty ? nil : url.path()
+          }
+        } else {
+          displayWebAreas[displayID] = nil
         }
       } else {
         displayWebAreas[displayID] = nil
@@ -224,20 +239,33 @@ final class ContextMonitor {
     }
   }
 
+  private func ensureChromiumAccessibility(pid: pid_t, appElement: AXUIElement? = nil) {
+    guard !manualAXEnabledPIDs.contains(pid) else { return }
+    let element = appElement ?? {
+      let app = AXUIElementCreateApplication(pid)
+      AXUIElementSetMessagingTimeout(app, 0.25)
+      return app
+    }()
+    // Chromium builds its web accessibility tree only for assistive clients that ask for it.
+    if AXUIElementSetAttributeValue(element, "AXManualAccessibility" as CFString, kCFBooleanTrue) == .success {
+      if manualAXEnabledPIDs.count >= 64 { manualAXEnabledPIDs.removeAll() }
+      manualAXEnabledPIDs.insert(pid)
+    }
+  }
+
   private func attachObserver(to app: NSRunningApplication) {
     let pid = app.processIdentifier
-    guard pid != observedPID else { return }
+    guard pid != observedPID || observer == nil else { return }
     if let observer {
       CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
     }
     observer = nil
-    observedPID = pid
+    observedPID = nil
     webArea = nil
     guard AXIsProcessTrusted() else { return }
     let appElement = AXUIElementCreateApplication(pid)
     if let bundleID = app.bundleIdentifier, Self.chromiumBrowsers.contains(bundleID) {
-      // Chromium builds its web accessibility tree only for assistive clients that ask for it.
-      AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+      ensureChromiumAccessibility(pid: pid, appElement: appElement)
     }
     let callback: AXObserverCallback = { _, _, _, refcon in
       guard let refcon else { return }
@@ -252,6 +280,7 @@ final class ContextMonitor {
     }
     CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .defaultMode)
     observer = created
+    observedPID = pid
   }
 
   /// The URL of the page in a browser window, from its AXWebArea. A tab switch keeps the window but replaces the

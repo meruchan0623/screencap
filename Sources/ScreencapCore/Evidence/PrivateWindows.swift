@@ -13,13 +13,25 @@ public enum PrivateWindows {
     "com.google.Chrome": .chromium, "com.google.Chrome.beta": .chromium, "com.google.Chrome.dev": .chromium,
     "com.google.Chrome.canary": .chromium, "org.chromium.Chromium": .chromium, "com.brave.Browser": .chromium,
     "com.brave.Browser.beta": .chromium, "com.brave.Browser.nightly": .chromium, "com.microsoft.edgemac": .chromium,
-    "com.microsoft.edgemac.Beta": .chromium, "com.microsoft.edgemac.Dev": .chromium, "com.vivaldi.Vivaldi": .chromium,
+    "com.microsoft.edgemac.Beta": .chromium, "com.microsoft.edgemac.Dev": .chromium,
+    "com.microsoft.edgemac.Canary": .chromium, "com.vivaldi.Vivaldi": .chromium,
     "com.operasoftware.Opera": .chromium, "com.operasoftware.OperaGX": .chromium,
     "company.thebrowser.Browser": .arc, "company.thebrowser.dia": .arc,
     "com.apple.Safari": .safari, "com.apple.SafariTechnologyPreview": .safari,
     "org.mozilla.firefox": .firefox, "org.mozilla.firefoxdeveloperedition": .firefox, "org.mozilla.nightly": .firefox,
     "org.mozilla.librewolf": .firefox, "app.zen-browser.zen": .firefox,
   ]
+
+  /// Chromium-based browsers (including Arc and Dia) that populate their `AXWebArea` tree only after
+  /// `AXManualAccessibility` is requested.
+  public static let chromiumBundleIDs: Set<String> = Set(
+    browsers.compactMap { $0.value == .chromium || $0.value == .arc ? $0.key : nil }
+  )
+
+  /// Browsers whose active page URL is exposed on an `AXWebArea` element via `AXURL`.
+  public static let urlCapableBundleIDs: Set<String> = Set(
+    browsers.compactMap { $0.value != .firefox ? $0.key : nil }
+  )
 
   /// Chromium's accessible-title suffixes for incognito and guest windows (Chrome's translations from its `.xtb`
   /// files, Brave's "Private", Edge's "InPrivate"), English first.
